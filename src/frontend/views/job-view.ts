@@ -1883,6 +1883,26 @@ export class JobView extends LiteElement {
     }
   }
 
+  private downloadWarehouseList() {
+    if (!this.selectedJobId) return
+    const lines = this.sanitizedMaterials
+      .filter(material => material.kind !== 'small-materials')
+      .map(material => ({
+        name: material.name,
+        codes: [...new Set([material.articleNumber, material.productNumber].flatMap(code => code?.trim() ? [code.trim()] : []))],
+        quantity: material.quantity,
+        unit: material.unit ?? ''
+      }))
+    if (!lines.length || lines.length > 200) return showToast('Een magazijnwerflijst bevat 1 tot 200 materiaalregels.')
+    const list = { version: 1, job: this.selectedJobId, name: this.job?.name || this.selectedJobId, lines }
+    const url = URL.createObjectURL(new Blob([JSON.stringify(list)], { type: 'application/json' }))
+    const link = document.createElement('a')
+    link.href = url
+    link.download = 'keepit-werflijst.json'
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+
   get sanitizedMaterials(): MaterialLine[] {
     const normalized: MaterialLine[] = []
 
@@ -2776,6 +2796,11 @@ export class JobView extends LiteElement {
               ?disabled=${this.sanitizedMaterials.length === 0}
               @click=${() => globalThis.print()}>
               Lijst afdrukken
+            </button>
+            <button type="button" class="materials-toggle"
+              ?disabled=${!this.sanitizedMaterials.some(material => material.kind !== 'small-materials')}
+              @click=${() => this.downloadWarehouseList()}>
+              Werflijst voor Magazijn
             </button>
             <button
               type="button"
