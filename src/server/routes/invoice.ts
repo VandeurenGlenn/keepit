@@ -9,6 +9,7 @@ import { normalizeInvoiceMaterials } from '../helpers/invoice-materials.js'
 import { allocateMaterialDiscount, materialDiscountContext, materialSubtotal } from '../../helpers/material-discount.js'
 import { databasePath } from '../helpers/paths.js'
 import { invoiceAttachmentPath } from '../helpers/invoice-attachment.js'
+import { canSetInvoiceHourlyRate, invoiceDuration, invoiceLaborAmount, normalizeHourlyRate } from '../../helpers/invoice-labor.js'
 
 const router = new Router({
   prefix: '/api/invoice'
@@ -80,6 +81,7 @@ router.patch('/:uuid', async (ctx) => {
     description?: string
     notes?: string
     materials?: unknown
+    hourlyRate?: unknown
   }
 
   const nextName = typeof payload.name === 'string' && payload.name.trim() ? payload.name.trim() : invoices[uuid].name
@@ -87,6 +89,19 @@ router.patch('/:uuid', async (ctx) => {
     typeof payload.description === 'string' ? payload.description : invoices[uuid].description || ''
   const nextNotes = typeof payload.notes === 'string' ? payload.notes : invoices[uuid].notes || ''
   const current = invoices[uuid]
+  const hourlyRate = normalizeHourlyRate(payload.hourlyRate)
+  if (payload.hourlyRate !== undefined) {
+    if (hourlyRate === undefined) {
+      ctx.status = 400
+      ctx.body = { error: 'Geef een geldig uurtarief op met maximaal twee decimalen.' }
+      return
+    }
+    if (!canSetInvoiceHourlyRate(current)) {
+      ctx.status = 409
+      ctx.body = { error: 'Voor deze factuur kan geen uurtarief worden ingesteld.' }
+      return
+    }
+  }
   let nextMaterials = current.materials || []
   let jobMaterialDiscountAmount = current.jobMaterialDiscountAmount
   if (payload.materials !== undefined) {
@@ -129,6 +144,10 @@ router.patch('/:uuid', async (ctx) => {
     notes: nextNotes,
     materials: nextMaterials,
     jobMaterialDiscountAmount,
+    ...(hourlyRate !== undefined && {
+      hourlyRate,
+      laborAmount: invoiceLaborAmount(invoiceDuration(current.hours), hourlyRate)
+    }),
     updatedAt: new Date().toISOString()
   }
 

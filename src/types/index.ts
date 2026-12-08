@@ -219,6 +219,7 @@ export interface Invoice extends BaseInput {
   materials?: MaterialLine[]
   hours?: InvoiceHourLine[]
   quoteId?: quoteId
+  hourlyRate?: number
   laborAmount?: number
   discountAmount?: number
   jobMaterialDiscountPercent?: number

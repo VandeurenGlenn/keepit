@@ -10,6 +10,7 @@ import { Invoice, Job, MaterialLine, Prestation, User } from './../../types/inde
 import { ChipField } from './../elements/chip/field.js'
 import { api } from '../api/client.js'
 import { allocateMaterialDiscount, type MaterialDiscountContext } from '../../helpers/material-discount.js'
+import { billablePrestationDuration, invoiceLaborAmount, millisecondsPerHour, parseHourlyRate } from '../../helpers/invoice-labor.js'
 import mimes from 'mime'
 import './../elements/list/item.js'
 import './../elements/view/header.js'
@@ -35,11 +36,7 @@ const durationToHours = (durationMs: number): string => {
   return `${(durationMs / (1000 * 60 * 60)).toFixed(2)} h`
 }
 
-const prestationDuration = (prestation: Prestation): number => {
-  if (typeof prestation.duration === 'number' && Number.isFinite(prestation.duration)) return prestation.duration
-  if (typeof prestation.checkin !== 'number' || typeof prestation.checkout !== 'number') return 0
-  return Math.max(0, prestation.checkout - prestation.checkin)
-}
+const prestationDuration = billablePrestationDuration
 
 const formatDateTime = (value?: number): string => {
   if (typeof value !== 'number' || !Number.isFinite(value)) return '-'
@@ -54,6 +51,7 @@ export class InvoicesView extends JobsMixin(CompaniesMixin(LiteElement)) {
   @property({ type: Object, consumes: true }) accessor user: User | undefined = undefined
   @property({ type: Object, consumes: true }) accessor companies: Record<string, unknown> = {}
   @property({ type: String }) accessor notes = ''
+  @property({ type: String }) accessor hourlyRateDraft = ''
   @property({ type: Array }) accessor materialSuggestions: MaterialLine[] = []
   @property({ type: Array }) accessor materials: MaterialDraft[] = []
   @property({ type: Object }) accessor billableHours: HoursByUser = {}
@@ -134,6 +132,9 @@ export class InvoicesView extends JobsMixin(CompaniesMixin(LiteElement)) {
       .billing-summary > div { flex:1 1 140px; padding:10px 12px; border:1px solid var(--app-border); border-radius:10px; }
       .billing-summary dt { color:var(--md-sys-color-on-surface-variant); font-size:.72rem; }
       .billing-summary dd { margin:4px 0 0; font-weight:650; font-variant-numeric:tabular-nums; }
+      .hourly-rate { display:grid; gap:5px; max-width:280px; }
+      .hourly-rate input { box-sizing:border-box; width:100%; min-height:42px; padding:0 10px; border:1px solid var(--app-border); border-radius:var(--app-radius-control); background:var(--app-panel-strong); color:inherit; font:inherit; }
+      .hourly-rate small { color:var(--md-sys-color-on-surface-variant); }
       @media(max-width:640px) { .invoice-selection { grid-template-columns:minmax(0,1fr); } }
 
       .workspace-head,
@@ -892,6 +893,7 @@ export class InvoicesView extends JobsMixin(CompaniesMixin(LiteElement)) {
     this.hourUsers = {}
     this.openHourUsers = {}
     this.invoiceKind = 'standard'
+    this.hourlyRateDraft = ''
     this.resetMaterials()
   }
 
@@ -907,6 +909,12 @@ export class InvoicesView extends JobsMixin(CompaniesMixin(LiteElement)) {
     if (!selectedJob) return showToast('Kies een job voor deze factuur.')
     if (!this.notes) this.notes = 'Geen notities'
     if (!selectedCompany) return showToast('Kies een klant.')
+    const hasBillableHours = this.totalBillableDuration > 0
+    const hourlyRate = hasBillableHours ? parseHourlyRate(this.hourlyRateDraft) : undefined
+    if (hasBillableHours && hourlyRate === undefined) {
+      this.shadowRoot?.getElementById('invoice-hourly-rate')?.focus()
+      return showToast('Vul een geldig uurtarief in. Gebruik 0 als je de uren niet aanrekent.')
+    }
 
     const _date = new Date()
     const date = _date.toISOString()
@@ -939,6 +947,7 @@ export class InvoicesView extends JobsMixin(CompaniesMixin(LiteElement)) {
         updatedAt: date,
         notes: this.notes,
         materials,
+        hourlyRate,
         kind: this.invoiceKind
       }
 
@@ -957,6 +966,9 @@ export class InvoicesView extends JobsMixin(CompaniesMixin(LiteElement)) {
   }
 
   renderAddInvoice() {
+    const durationMs = this.totalBillableDuration
+    const rate = parseHourlyRate(this.hourlyRateDraft)
+    const labor = rate === undefined ? undefined : invoiceLaborAmount(durationMs, rate)
     const discountedMaterials = this.materialDiscount
       ? Math.max(0, this.materialsTotal - allocateMaterialDiscount(this.materialsTotal, this.materialDiscount))
       : this.materialsTotal
@@ -1048,9 +1060,19 @@ export class InvoicesView extends JobsMixin(CompaniesMixin(LiteElement)) {
             ></chip-field></div>
           </div>
 
-          ${this.billingJob && !this.billingLoading && !this.billingLoadFailed ? html`<dl class="billing-summary">
-            <div><dt>Factureerbare uren</dt><dd>${(this.totalBillableDuration / 3_600_000).toLocaleString('nl-BE', { maximumFractionDigits: 2 })} u</dd></div>
+          ${this.billingJob && !this.billingLoading && !this.billingLoadFailed ? html`
+          ${durationMs > 0 ? html`<label class="hourly-rate" for="invoice-hourly-rate">
+            Uurtarief (€/uur, excl. btw)
+            <input id="invoice-hourly-rate" type="text" inputmode="decimal" placeholder="bv. 65,00"
+              .value=${this.hourlyRateDraft} ?disabled=${this.savingInvoice} aria-describedby="invoice-rate-hint"
+              @input=${(event: Event) => { this.hourlyRateDraft = (event.target as HTMLInputElement).value }}>
+            <small id="invoice-rate-hint">Vul 0 in als je de uren niet aanrekent.</small>
+          </label>` : ''}
+          <dl class="billing-summary">
+            <div><dt>Factureerbare uren</dt><dd>${(durationMs / millisecondsPerHour).toLocaleString('nl-BE', { maximumFractionDigits: 2 })} u</dd></div>
+            <div><dt>Werkuren · excl. btw</dt><dd>${durationMs > 0 && labor === undefined ? 'Vul een uurtarief in' : euro.format(labor ?? 0)}</dd></div>
             <div><dt>Materialen${this.materialDiscount?.rate ? ' na materiaalkorting' : ''} · excl. btw</dt><dd>${euro.format(discountedMaterials)}</dd></div>
+            <div><dt>Totaal excl. btw</dt><dd>${durationMs > 0 && labor === undefined ? '–' : euro.format(discountedMaterials + (labor ?? 0))}</dd></div>
           </dl>` : ''}
 
           <label class="invoice-kind-field">Factuurtype

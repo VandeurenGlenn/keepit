@@ -246,7 +246,8 @@ class ApiClient {
   }
 
   async updateInvoice(invoiceId: invoiceId, updates: Partial<Invoice>): Promise<Invoice> {
-    return this.request('PATCH', `/invoice/${invoiceId}`, updates)
+    const { content } = await this.request<{ content: Invoice }>('PATCH', `/invoice/${invoiceId}`, updates)
+    return content
   }
 
   async deleteInvoice(invoiceId: invoiceId): Promise<void> {

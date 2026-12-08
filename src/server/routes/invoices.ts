@@ -3,7 +3,9 @@ import { opendir, mkdir } from 'fs/promises'
 import { relative, sep } from 'node:path'
 import { invoices, invoicesStore, hours, hoursStore, companies, jobs, quotes } from '../database/database.js'
 import multer from '@koa/multer'
-import { Invoice, InvoiceHourLine, MaterialLine } from '../../types/index.js'
+import { Invoice, MaterialLine } from '../../types/index.js'
+import { getBillableJobHours } from '../helpers/invoice-hours.js'
+import { billablePrestationDuration, invoiceDuration, invoiceLaborAmount, normalizeHourlyRate } from '../../helpers/invoice-labor.js'
 import { readDescoCatalog, syncDescoCatalogWithTracking } from '../helpers/desco.js'
 import {
   readAlelekCatalog,
@@ -52,41 +54,6 @@ const router = new Router({
 })
 
 
-const collectBillableHoursForJob = (jobId: string): InvoiceHourLine[] => {
-  if (!jobId) return []
-
-  const lines: InvoiceHourLine[] = []
-
-  for (const [userId, userHours] of Object.entries(hours)) {
-    const prestationIds: string[] = []
-    let totalDuration = 0
-
-    for (const [prestationId, prestation] of Object.entries(userHours || {})) {
-      const isOnJob = prestation?.jobId === jobId
-      const hasCheckout = typeof prestation?.checkout === 'number' && Number.isFinite(prestation.checkout)
-      const notInvoiced = !prestation?.invoiceId && !prestation?.invoicedAt
-      if (!isOnJob || !hasCheckout || !notInvoiced) continue
-
-      const duration =
-        typeof prestation.duration === 'number' && Number.isFinite(prestation.duration)
-          ? prestation.duration
-          : Math.max(0, Number(prestation.checkout) - Number(prestation.checkin))
-
-      prestationIds.push(prestationId)
-      totalDuration += Number.isFinite(duration) ? duration : 0
-    }
-
-    if (prestationIds.length > 0) {
-      lines.push({
-        userId,
-        prestationIds,
-        totalDuration
-      })
-    }
-  }
-
-  return lines
-}
 
 type ForceSyncContext = {
   query: Record<string, unknown>
@@ -378,6 +345,7 @@ router.post('/', async (ctx, next) => {
     hours?: unknown
     quoteId?: string
     laborAmount?: number
+    hourlyRate?: unknown
     discountAmount?: number
     vatRate?: number
     kind?: 'standard' | 'interim' | 'final'
@@ -435,7 +403,25 @@ router.post('/', async (ctx, next) => {
     ctx.body = { error: 'Kies een bestaande job voor de factuur.' }
     return
   }
-  const hoursSnapshot = job ? collectBillableHoursForJob(job) : []
+  const hoursSnapshot = Object.entries(getBillableJobHours(hours, job)).map(([userId, entries]) => ({
+    userId,
+    prestationIds: entries.map(entry => entry.id),
+    totalDuration: entries.reduce((sum, entry) => sum + billablePrestationDuration(entry), 0)
+  }))
+  const durationMs = invoiceDuration(hoursSnapshot)
+  const hourlyRate = quote ? undefined : normalizeHourlyRate(body.hourlyRate)
+  const fixedLaborAmount = Number(quote ? quote.laborAmount : body.laborAmount)
+  const fixedLabor = Number.isFinite(fixedLaborAmount) ? Math.max(0, fixedLaborAmount) : 0
+  if (!quote && body.hourlyRate !== undefined && hourlyRate === undefined) {
+    ctx.status = 400
+    ctx.body = { error: 'Geef een geldig uurtarief op met maximaal twee decimalen.' }
+    return
+  }
+  if (!quote && durationMs > 0 && hourlyRate === undefined && !fixedLabor) {
+    ctx.status = 400
+    ctx.body = { error: 'Vul een uurtarief in voor de factureerbare uren. Vul 0 in als je ze niet aanrekent.' }
+    return
+  }
   const others = otherJobInvoices(invoices, job)
   const jobMaterials = jobs[job].materials || []
   const overbilled = findMaterialOverbilling(materials, jobMaterials, collectRemainingMaterials(
@@ -463,7 +449,8 @@ router.post('/', async (ctx, next) => {
     hours: hoursSnapshot,
     kind: !quote && (body.kind === 'interim' || body.kind === 'final') ? body.kind : 'standard',
     quoteId,
-    laborAmount: Math.max(0, Number(quote ? quote.laborAmount : body.laborAmount) || 0),
+    ...(hourlyRate !== undefined && { hourlyRate }),
+    laborAmount: hourlyRate === undefined ? fixedLabor : invoiceLaborAmount(durationMs, hourlyRate),
     discountAmount: Math.max(0, Number(quote ? quote.discountAmount : body.discountAmount) || 0),
     // An accepted quote has its own negotiated amounts; do not stack the job discount.
     ...(!quote && {
