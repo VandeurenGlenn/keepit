@@ -27,6 +27,7 @@ import {
   invoiceId
 } from '../../types/index.js'
 import type { MaterialDiscountContext } from '../../helpers/material-discount.js'
+import { apiErrorMessage } from '../helpers/api-error-message.js'
 
 interface ApiResponse<T> {
   ok: boolean
@@ -78,17 +79,7 @@ class ApiClient {
     const response = await fetch(url, options)
 
     if (!response.ok) {
-      const responseBody = await response.text().catch(() => '')
-      let message = response.statusText || 'De aanvraag is mislukt'
-      if (responseBody) {
-        try {
-          const parsed = JSON.parse(responseBody) as { message?: string; error?: string }
-          message = parsed.message || parsed.error || message
-        } catch {
-          message = responseBody
-        }
-      }
-      throw new ApiError(message, response.status)
+      throw new ApiError(await apiErrorMessage(response), response.status)
     }
 
     const contentType = response.headers.get('content-type')
@@ -358,8 +349,8 @@ class ApiClient {
     return response.content
   }
 
-  async getAppSettings(): Promise<AppSettings> {
-    return this.request('GET', '/settings')
+  async getAppSettings(signal?: AbortSignal): Promise<AppSettings> {
+    return this.request('GET', '/settings', undefined, signal)
   }
 
   async updateAppSettings(settings: AppSettings): Promise<AppSettings> {
