@@ -254,6 +254,13 @@ Bestellingen kunnen de volgende statussen hebben:
 
 Bestellingen worden opgeslagen in `.database/shopOrders.json`.
 
+## Werkflows lokaal testen
+
+`npm test` test onder meer facturatie en planning met een tijdelijke databank, zonder productiegegevens.
+Gebruik `npm run build` gevolgd door `npm run test:browser` voor de interactieve controles in headless Chrome.
+Stel zo nodig `KEEPIT_TEST_CHROME` in op het uitvoerbare bestand van Chrome of Chromium.
+De browsertest gebruikt alleen een tijdelijke fixture op `127.0.0.1`.
+
 ## Operationele back-ups
 
 Keepit maakt automatisch een `.tar`-back-up van de bedrijfsgegevens, werffoto’s en factuurbijlagen. Na wijzigingen

@@ -1,11 +1,12 @@
 import { LiteElement, html, css, property } from '@vandeurenglenn/lite'
 import '@vandeurenglenn/lite-elements/icon.js'
 import { Companies, Job, MaterialLine, Place, Prestation, ShopProduct, User } from '../../types/index.js'
-import type { JobNote } from '../../types/index.js'
+import type { JobBillingReview, JobNote } from '../../types/index.js'
 import { api } from '../api/client.js'
 import { setUnsavedChanges } from '../helpers/unsaved-changes.js'
 import { showToast } from '../helpers/toast.js'
 import { mergeMaterialRows } from '../helpers/material-merge.js'
+import { materialPlacementRows, placedMaterialQuantity, placementFields } from '../../helpers/material-placement.js'
 import '../flows/data-input.js'
 
 function msToTime(ms: number): string {
@@ -66,6 +67,8 @@ const currencyFormatter = new Intl.NumberFormat('nl-BE', { style: 'currency', cu
 type MaterialDraft = {
   name: string
   quantity: number
+  placed?: boolean
+  placedQuantity?: number
   unit: string
   unitPrice?: number
   kind?: 'material' | 'small-materials'
@@ -85,7 +88,10 @@ export class JobView extends LiteElement {
   @property({ type: Object, consumes: true }) accessor companies: Companies = {}
   @property({ type: Object }) accessor openUsers: Record<string, boolean> = {}
   @property({ type: Boolean }) accessor openMaterials = false
-  @property({ type: String }) accessor activeSection: 'hours' | 'materials' | 'notes' = 'hours'
+  @property({ type: String }) accessor activeSection: 'hours' | 'materials' | 'notes' | 'billing' = 'hours'
+  @property({ type: Object }) accessor billingReview: JobBillingReview | undefined
+  @property({ type: String }) accessor billingError = ''
+  private billingRequest?: AbortController
   @property({ type: Array }) accessor materialSuggestions: MaterialLine[] = []
   @property({ type: Array }) accessor materials: MaterialDraft[] = []
   @property({ type: Number }) accessor materialDiscountPercent = 0
@@ -128,7 +134,7 @@ export class JobView extends LiteElement {
   get materialState(){return JSON.stringify({materials:this.sanitizedMaterials,discountPercent:this.normalizedMaterialDiscountPercent})}
   get jobDirty(){return Boolean(this.newNoteText.trim())||this.materialState!==this.materialBaseline||(this.editingDetails&&JSON.stringify([this.detailName.trim(),this.detailDescription.trim(),this.detailPlace?.id||'',this.detailCustomerId])!==this.detailBaseline)}
   get customerOptions(){return [['','Geen klant gekoppeld'],...Object.entries(this.companies||{}).filter(([,company])=>(company.relationshipType||'customer')==='customer').sort(([,left],[,right])=>(left.name||'').localeCompare(right.name||'','nl')).map(([id,company])=>[id,company.name||'Naamloze klant'])] as Array<[string,string]>}
-  disconnectedCallback(){this.closeMaterialPickerPanel();setUnsavedChanges('job',false);super.disconnectedCallback()}
+  disconnectedCallback(){this.billingRequest?.abort();this.closeMaterialPickerPanel();setUnsavedChanges('job',false);super.disconnectedCallback()}
 
   static styles = [
     css`
@@ -446,6 +452,26 @@ export class JobView extends LiteElement {
         line-height: 1.35;
         overflow-wrap: anywhere;
       }
+
+      .material-placement {
+        display: inline-flex;
+        align-items: center;
+        align-self: flex-start;
+        gap: 7px;
+        min-height: 28px;
+        color: var(--md-sys-color-on-surface-variant);
+        font-size: .75rem;
+        cursor: pointer;
+      }
+
+      .material-placement input[type="checkbox"] {
+        width: 16px;
+        height: 16px;
+        margin: 0;
+        padding: 0;
+        accent-color: var(--app-accent);
+      }
+      .material-placement input[type="number"] { width:5rem; min-height:32px; padding:3px 6px; }
 
       .material-picker-backdrop {
         position: fixed;
@@ -1628,6 +1654,19 @@ export class JobView extends LiteElement {
       @media screen and (min-width:581px) and (max-width:720px) {
         .stats-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }
       }
+      .section-nav.with-billing { grid-template-columns:repeat(4,minmax(0,1fr)); }
+      .open-items .stat-card { min-width:0; color:inherit; font:inherit; text-align:left; cursor:pointer; }
+      .open-items .stat-card:hover { background:var(--app-panel-strong); }
+      .open-items .stat-card:focus-visible { outline:2px solid var(--app-accent); outline-offset:-2px; }
+      .open-items .stat-value { display:block; overflow-wrap:anywhere; }
+      .billing-review p { color:var(--md-sys-color-on-surface-variant); }
+      .billing-metrics { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); margin:0; gap:8px; }
+      .billing-metrics div,.billing-warning { border:1px solid var(--app-border); border-radius:12px; padding:10px; }
+      .billing-metrics dt { font-size:.75rem; overflow-wrap:anywhere; }
+      .billing-metrics dd { margin:5px 0 0; font-weight:650; }
+      .billing-warning { background:var(--app-accent-soft); }
+      .billing-warning h3 { margin:0; }
+      .billing-warning a { color:var(--app-accent-label); text-underline-offset:3px; }
     `
   ]
 
@@ -1646,10 +1685,12 @@ export class JobView extends LiteElement {
         this.newNoteText = ''
         this.noteAttempt = undefined
         const tab = params.get('tab')
-        this.activeSection = tab === 'materials' || tab === 'notes' ? tab : 'hours'
+        this.activeSection = tab === 'materials' || tab === 'notes' || (tab === 'billing' && this.user?.roles?.includes('admin')) ? tab : 'hours'
         this.openMaterials = this.activeSection === 'materials'
       }
       this.selectedJobId = selected
+      this.billingReview = undefined
+      if (this.job) void this.loadBillingReview()
       this.materials = this.normalizeMaterials(this.job?.materials)
       this.materialDiscountPercent = this.clampMaterialDiscount(this.job?.materialDiscountPercent)
       this.materialBaseline=this.materialState
@@ -1688,6 +1729,51 @@ export class JobView extends LiteElement {
     queueMicrotask(()=>{if(this.isConnected)setUnsavedChanges('job',this.jobDirty)})
   }
 
+  async loadBillingReview() {
+    this.billingRequest?.abort()
+    if (!this.selectedJobId || !this.user?.roles?.includes('admin')) return
+    const request = this.billingRequest = new AbortController()
+    this.billingError = ''
+    try {
+      const review = await api.getJobBillingReview(this.selectedJobId, request.signal)
+      if (!request.signal.aborted) this.billingReview = review
+    } catch (error) {
+      if (!request.signal.aborted) this.billingError = error instanceof Error ? error.message : 'Facturatie kon niet geladen worden.'
+    }
+  }
+
+  selectJobSection(section: JobView['activeSection'], focus = false) {
+    this.activeSection = section
+    if (section === 'materials') this.openMaterials = true
+    if (section === 'billing') void this.loadBillingReview()
+    if (focus) requestAnimationFrame(() => this.shadowRoot?.getElementById('tab-' + section)?.focus())
+  }
+
+  renderBillingReview() {
+    const billing = this.billingReview
+    const money = new Intl.NumberFormat('nl-BE', { style: 'currency', currency: 'EUR' })
+    return html`<section class="section-panel billing-review" id="job-billing" role="tabpanel"
+      aria-labelledby="tab-billing" ?hidden=${this.activeSection !== 'billing'}>
+      <div class="section-heading"><div><h2>Facturatiecheck</h2><p>Afgesloten prestaties, inclusief uren op conceptfacturen. Deze controle wijzigt niets.</p></div>
+        <button type="button" class="ghost-button" @click=${() => void this.loadBillingReview()}>Vernieuwen</button></div>
+      ${this.billingError ? html`<p role="alert">${this.billingError}</p>` : ''}
+      ${billing ? html`
+        <dl class="billing-metrics">
+          <div><dt>Geregistreerd</dt><dd>${msToTime(billing.hours.registeredMs)}</dd></div>
+          <div><dt>Al gefactureerd</dt><dd>${msToTime(billing.hours.invoicedMs)}</dd></div>
+          <div><dt>Nog te factureren</dt><dd>${msToTime(billing.hours.remainingMs)}</dd></div>
+        </dl>
+        ${billing.hours.openCount ? html`<p>${billing.hours.openCount} open registratie(s) tellen pas mee na checkout.</p>` : ''}
+        <p><strong>Materiaal nog te factureren:</strong> ${billing.materials.remainingCount} regels · ${money.format(billing.materials.remainingNet)} excl. btw</p>
+        ${billing.warnings.length ? html`<div class="billing-warning">
+          <h3>Geboekte uren zonder werkbedrag</h3>
+          <p>Controleer of deze uren bewust niet zijn aangerekend. Er is niets aangepast.</p>
+          <ul>${billing.warnings.map((row) => html`<li><a href=${`#!/invoice?selected=${encodeURIComponent(row.invoiceId)}`}>${row.name}</a> · ${msToTime(row.durationMs)}</li>`)}</ul>
+        </div>` : html`<p>Geen facturen met geboekte uren zonder werkbedrag gevonden.</p>`}
+      ` : !this.billingError ? html`<p role="status">Facturatie laden…</p>` : ''}
+    </section>`
+  }
+
   normalizeMaterials(value: MaterialLine[] | undefined): MaterialDraft[] {
     if (!Array.isArray(value)) return [{ name: '', quantity: 1, unit: '', unitPrice: undefined }]
 
@@ -1695,6 +1781,7 @@ export class JobView extends LiteElement {
       .map((material) => ({
         name: material.name || '',
         quantity: Number(material.quantity) > 0 ? Number(material.quantity) : 1,
+        ...(material.kind !== 'small-materials' ? placementFields(Number(material.quantity), placedMaterialQuantity(material)) : {}),
         unit: material.unit || '',
         unitPrice: material.unitPrice !== undefined ? Number(material.unitPrice) : undefined,
         kind: material.kind,
@@ -1790,7 +1877,7 @@ export class JobView extends LiteElement {
   mergeMaterials(incoming: MaterialLine[]) {
     const surcharge = this.materials.find((material) => material.kind === 'small-materials')
     const current = this.materials.filter((material) => material.kind !== 'small-materials' && material.name.trim())
-    const drafts: MaterialDraft[] = incoming.map((material) => ({ ...material, unit: material.unit || '' }))
+    const drafts: MaterialDraft[] = incoming.map((material) => ({ ...material, placed: undefined, placedQuantity: undefined, unit: material.unit || '' }))
     const merged = mergeMaterialRows(current, drafts)
     if (surcharge) merged.push(surcharge)
     this.materials = merged.length ? merged : [{ name: '', quantity: 1, unit: '', unitPrice: undefined }]
@@ -1861,10 +1948,16 @@ export class JobView extends LiteElement {
     if (this.materials.length === 0) this.resetMaterials()
   }
 
+  setPlacedQuantity(index: number, quantity: number) {
+    this.materials = this.materials.map((row, i) => i === index ? { ...row, ...placementFields(row.quantity, quantity) } : row)
+  }
+
   updateMaterialField<K extends keyof MaterialDraft>(index: number, key: K, value: MaterialDraft[K]) {
-    this.materials = this.materials.map((material, currentIndex) =>
-      currentIndex === index ? { ...material, [key]: value } : material
-    )
+    this.materials = this.materials.map((material, currentIndex) => {
+      if (currentIndex !== index || material[key] === value) return material
+      const physicalChange = key === 'name' || key === 'quantity' || key === 'unit'
+      return { ...material, ...(physicalChange ? { placed: undefined, placedQuantity: undefined } : {}), [key]: value }
+    })
 
     // Track to history when a complete material is added
     if (key === 'name' && typeof value === 'string' && value.trim()) {
@@ -1916,6 +2009,7 @@ export class JobView extends LiteElement {
 
       normalized.push({
         name,
+        ...placementFields(quantity, placedMaterialQuantity(material)),
         quantity: Number.isFinite(quantity) && quantity > 0 ? quantity : 1,
         unit: material.unit.trim() || undefined,
         unitPrice: unitPrice !== undefined && Number.isFinite(unitPrice) && unitPrice >= 0 ? unitPrice : undefined,
@@ -2102,7 +2196,8 @@ export class JobView extends LiteElement {
     try {
       const updated = await api.updateJob(this.selectedJobId, {
         materials: this.sanitizedMaterials,
-        materialDiscountPercent: this.normalizedMaterialDiscountPercent
+        materialDiscountPercent: this.normalizedMaterialDiscountPercent,
+        expectedMaterialsUpdatedAt: this.job?.updatedAt ?? ''
       })
       this.job = updated
       this.materialBaseline=this.materialState
@@ -2112,7 +2207,9 @@ export class JobView extends LiteElement {
       showToast('Materialen opgeslagen.')
     } catch (error) {
       console.error('Failed to save materials:', error)
-      showToast('De materialen konden niet opgeslagen worden.')
+      showToast(error instanceof Error && !(error instanceof TypeError)
+        ? error.message
+        : 'De materialen konden niet opgeslagen worden.')
     }
   }
 
@@ -2241,6 +2338,7 @@ export class JobView extends LiteElement {
       this.openUsers = { ...this.openUsers, [this.addHoursEmployee]: true }
       this.addingHours = false
       this.addHoursReason = ''
+      void this.loadBillingReview()
       showToast('Uren toegevoegd voor de medewerker.')
     } catch (error) {
       showToast(error instanceof Error ? error.message : 'De uren konden niet toegevoegd worden.')
@@ -2279,6 +2377,7 @@ export class JobView extends LiteElement {
       if (!this.isConnected || this.selectedJobId !== jobId) return
       this.hours = { ...this.hours, [userId]: (this.hours[userId] || []).map((item) => item.id === id ? updated : item)
         .sort((left, right) => Number(left.checkin) - Number(right.checkin)) }
+      void this.loadBillingReview()
       this.cancelHourCorrection()
       showToast('Uren gecorrigeerd en vastgelegd in het auditlog.')
     } catch (error) {
@@ -2579,10 +2678,15 @@ export class JobView extends LiteElement {
         const duration = getPrestationDuration(prestation)
         return Number.isFinite(duration) ? sum + duration : sum
       }, 0)
+    const admin = this.user?.roles?.includes('admin') === true
+    const needsReview = (row: Prestation) => !row.checkout || Boolean(this.getFutureTimeWarning(row) || this.getLongDurationWarning(row))
+    const reviewCount = Object.values(this.hours).flat().filter(needsReview).length
+    const remainingMaterials = materialPlacementRows(job.materials).remaining.length
     const tabs = [
       { id: 'hours', icon: 'schedule', label: 'Uren', count: Object.values(this.hours).flat().length },
       { id: 'materials', icon: 'inventory2', label: 'Materialen', count: this.sanitizedMaterials.length },
-      { id: 'notes', icon: 'notes', label: 'Notities', count: this.currentNotes.length }
+      { id: 'notes', icon: 'notes', label: 'Notities', count: this.currentNotes.length },
+      ...(admin ? [{ id: 'billing' as const, icon: 'receipt', label: 'Facturatie', count: this.billingReview?.warnings.length }] : [])
     ] as const
     const materialDirty = this.materialState !== this.materialBaseline
 
@@ -2680,7 +2784,18 @@ export class JobView extends LiteElement {
           </section>`
         : null}
 
-      <section class="stats-grid" aria-label="Jobsamenvatting">
+      ${admin ? html`<section class="stats-grid open-items" aria-label="Open op deze job">
+        <button type="button" class="stat-card" @click=${() => {
+          this.openUsers = Object.fromEntries(Object.entries(this.hours).filter(([, rows]) => rows.some(needsReview)).map(([id]) => [id, true]))
+          this.selectJobSection('hours', true)
+        }}><span class="stat-copy"><span class="stat-label">Uren te controleren</span><strong class="stat-value">${reviewCount}</strong></span></button>
+        <button type="button" class="stat-card" @click=${() => this.selectJobSection('materials', true)}>
+          <span class="stat-copy"><span class="stat-label">Materiaal nog te plaatsen</span><strong class="stat-value">${remainingMaterials} ${remainingMaterials === 1 ? 'regel' : 'regels'}</strong></span></button>
+        <button type="button" class="stat-card" @click=${() => this.selectJobSection('billing', true)}>
+          <span class="stat-copy"><span class="stat-label">Nog te factureren</span>
+            <strong class="stat-value">${this.billingReview ? `${msToTime(this.billingReview.hours.remainingMs)} · ${this.billingReview.materials.remainingCount} regels` : this.billingError ? 'Niet geladen' : 'Laden…'}</strong>
+          </span></button>
+      </section>` : html`<section class="stats-grid" aria-label="Jobsamenvatting">
         <div class="stat-card">
           <div class="stat-copy"><span class="stat-label">Gewerkte tijd</span><strong class="stat-value">${msToTime(totalDurationMs)}</strong></div>
           <span class="stat-icon"><custom-icon icon="schedule"></custom-icon></span>
@@ -2693,13 +2808,13 @@ export class JobView extends LiteElement {
           <div class="stat-copy"><span class="stat-label">Materialen</span><strong class="stat-value">${this.sanitizedMaterials.length}</strong></div>
           <span class="stat-icon"><custom-icon icon="inventory2"></custom-icon></span>
         </div>
-      </section>
+      </section>`}
 
-      <div class="section-nav" role="tablist" aria-label="Jobsecties">
+      <div class=${`section-nav ${admin ? 'with-billing' : ''}`} role="tablist" aria-label="Jobsecties">
         ${tabs.map(({ id, icon, label, count }, index) => html`
           <button type="button" role="tab" id=${'tab-' + id} aria-controls=${'job-' + id}
             aria-selected=${this.activeSection === id ? 'true' : 'false'} tabindex=${this.activeSection === id ? 0 : -1}
-            @click=${() => { this.activeSection = id; if (id === 'materials') this.openMaterials = true }}
+            @click=${() => this.selectJobSection(id)}
             @keydown=${(event: KeyboardEvent) => {
               const target = { ArrowRight: (index + 1) % tabs.length, ArrowLeft: (index + tabs.length - 1) % tabs.length, Home: 0, End: tabs.length - 1 }[event.key]
               if (target === undefined) return
@@ -2707,12 +2822,13 @@ export class JobView extends LiteElement {
               const button = this.shadowRoot?.getElementById('tab-' + tabs[target].id)
               button?.click()
               button?.focus()
-            }}><custom-icon icon=${icon}></custom-icon><span>${label}</span><span class="tab-count">${count}</span></button>
+            }}><custom-icon icon=${icon}></custom-icon><span>${label}</span>${count === undefined || (id === 'billing' && count === 0) ? '' : html`<span class="tab-count">${count}</span>`}</button>
         `)}
       </div>
 
       <div class="job-content-grid">
         <div class="main-column">
+      ${admin ? this.renderBillingReview() : ''}
       <section class="section-panel" id="job-hours" role="tabpanel" aria-labelledby="tab-hours" ?hidden=${this.activeSection !== 'hours'}>
         <div class="section-heading">
           <div><h2>Uren</h2><p>Registraties per medewerker</p></div>
@@ -2877,6 +2993,24 @@ export class JobView extends LiteElement {
                           ? this.getMaterialSuggestionLabel(this.getMaterialSuggestion(material.name) || material)
                           : ''}
                       </div>
+                      ${material.name.trim() ? html`<label class="material-placement">
+                        <input type="checkbox" .checked=${material.placed === true}
+                          aria-label=${`${material.name}: geplaatst`}
+                          @change=${(event: Event) => {
+                            const input = event.target as HTMLInputElement
+                            this.setPlacedQuantity(index, input.checked ? material.quantity : 0)
+                          }} />
+                        Geplaatst
+                      </label>
+                      ${material.quantity > 1 ? html`<label class="material-placement">Aantal geplaatst
+                        <input type="number" step="any" min="0" max=${material.quantity} .value=${String(placedMaterialQuantity(material))}
+                          aria-label=${`Geplaatst aantal: ${material.name}`}
+                          @change=${(event: Event) => {
+                            const input = event.target as HTMLInputElement
+                            if (input.validity.valid && Number.isFinite(input.valueAsNumber)) this.setPlacedQuantity(index, input.valueAsNumber)
+                            else input.value = String(placedMaterialQuantity(material))
+                          }} />
+                      </label>` : ''}` : null}
                     </div>
                     <div class="material-row-actions">
                       <button

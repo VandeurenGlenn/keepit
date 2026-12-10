@@ -92,6 +92,14 @@ export interface InvoiceHourLine {
   totalDuration: number
 }
 
+export type InvoiceHourSelection = {
+  userId: string
+  id: string
+  checkin: number
+  checkout: number
+  duration: number
+}
+
 export type Place = {
   id: string // google place id
   displayName: string
@@ -144,7 +152,13 @@ export type JobNote = {
 
 export type JobCompletionCheck = {
   ready: boolean
-  issues: Array<{ kind: 'open-hours' | 'uninvoiced-hours' | 'materials' | 'notes' | 'images' | 'planning'; message: string; blocking: boolean }>
+  issues: Array<{ kind: 'open-hours' | 'uninvoiced-hours' | 'billing-review' | 'materials' | 'notes' | 'images' | 'planning'; message: string; blocking: boolean }>
+}
+
+export type JobBillingReview = {
+  hours: { registeredMs: number; invoicedMs: number; remainingMs: number; openCount: number }
+  materials: { remainingCount: number; remainingNet: number }
+  warnings: Array<{ invoiceId: string; name: string; createdAt: string; durationMs: number }>
 }
 
 export type WorkReport = {
@@ -191,7 +205,9 @@ export type PlanningEntry = {
 }
 
 export type PlanningEntries = {
-  [planningId: string]: PlanningEntry
+  [planningId: string]: PlanningEntry & {
+    pendingNotification?: { id: string; dueAt: number; previous?: PlanningEntry }
+  }
 }
 
 export type AppNotification = {
@@ -226,9 +242,12 @@ export interface Invoice extends BaseInput {
   jobMaterialDiscountAmount?: number
   vatRate?: number
   kind?: 'standard' | 'interim' | 'final'
+  status?: 'draft' | 'finalized'
+  billingCustomer?: { name: string; address?: string }
 }
 
 export type QuoteStatus = 'draft' | 'sent' | 'approved' | 'rejected'
+export type QuoteLaborPricing = { hours: number; hourlyRate: number }
 
 export interface Quote extends BaseInput {
   id: quoteId
@@ -239,6 +258,7 @@ export interface Quote extends BaseInput {
   validUntil?: string
   createdBy: userId
   laborAmount?: number
+  laborPricing?: QuoteLaborPricing | null
   discountAmount?: number
   vatRate?: number
   convertedInvoiceId?: invoiceId
@@ -247,6 +267,10 @@ export interface Quote extends BaseInput {
 export interface MaterialLine {
   name: string
   quantity: number
+  /** On-site placement of the entire job material row, independent of invoicing. */
+  placed?: boolean
+  /** Partial on-site placement; omitted when none or the whole line is placed. */
+  placedQuantity?: number
   unit?: string
   unitPrice?: number
   kind?: 'material' | 'small-materials'

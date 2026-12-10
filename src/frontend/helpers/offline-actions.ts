@@ -1,6 +1,6 @@
 import type { WorkLocation } from '../../types/index.js'
 import { api, ApiError } from '../api/client.js'
-import { claimLegacyActions, completeStoredWorkAction, legacyOfflineStorageKey, offlineStorageKey, parseStoredActions } from './offline-storage.js'
+import { claimLegacyActions, completeStoredWorkAction, legacyOfflineStorageKey, offlineStorageKey, parseStoredActions, setWorkActionParked } from './offline-storage.js'
 
 export type OfflineAction = {
   id: string
@@ -13,6 +13,8 @@ export type OfflineAction = {
   attempts?: number
   lastError?: string
   failureKind?: 'network' | 'session' | 'rejected' | 'server'
+  parked?: boolean
+  resolved?: boolean
 }
 
 let ownerId = ''
@@ -28,8 +30,11 @@ const read = (key = storageKey()): OfflineAction[] => {
 
 export const getOfflineSyncStatus = () => {
   const key = storageKey()
-  const actions = read(key)
-  return { actions, pending: actions.length, syncing: Boolean(key && flushingKey === key) }
+  const all = read(key)
+  const actions = all.filter((row) => !row.parked && !row.resolved)
+  const parked = all.filter((row) => row.parked && !row.resolved)
+  const resolved = all.filter((row) => row.resolved)
+  return { actions, parked, resolved, pending: actions.length + parked.length, syncing: Boolean(key && flushingKey === key) }
 }
 
 const publishSyncStatus = () => {
@@ -47,7 +52,18 @@ export const setOfflineActionOwner = (userId?: string) => {
   publishSyncStatus()
 }
 
-export const getOfflineActions = () => read()
+export const getOfflineActions = () => read().filter((action) => !action.parked && !action.resolved)
+
+export const parkRejectedWorkAction = (id: string, parked: boolean, resolved = false) => {
+  const key = storageKey()
+  if (!key || flushingKey === key) return false
+  const actions = read(key)
+  const row = actions.find((action) => action.id === id)
+  if (!row || row.resolved || (parked ? row.parked || row.failureKind !== 'rejected' : !row.parked)) return false
+  write(setWorkActionParked(actions, id, parked, resolved), key)
+  window.dispatchEvent(new Event('keepit-work-queue-edited'))
+  return true
+}
 export const getUnscopedOfflineActions = () => parseStoredActions<OfflineAction>(localStorage.getItem(legacyOfflineStorageKey))
 
 export const claimUnscopedOfflineActions = () => {
@@ -68,7 +84,7 @@ export const enqueueOfflineAction = (action: Omit<OfflineAction, 'id' | 'created
 }
 
 export const getPendingWorkState = (currentJob?: string, currentPrestationId?: string) => {
-  const actions = read()
+  const { actions, pending } = getOfflineSyncStatus()
   for (const action of actions) {
     if (action.type === 'checkin') {
       currentJob = action.job
@@ -79,18 +95,18 @@ export const getPendingWorkState = (currentJob?: string, currentPrestationId?: s
       currentPrestationId = undefined
     }
   }
-  return { currentJob, currentPrestationId, pending: actions.length }
+  return { currentJob, currentPrestationId, pending }
 }
 
 export const flushOfflineActions = async () => {
   if (flushingKey || !ownerId || !navigator.onLine) return
   const key = storageKey()
-  if (!read(key).length) return
+  if (!getOfflineActions().length) return
   flushingKey = key
   try {
     publishSyncStatus()
     while (key === storageKey() && navigator.onLine) {
-      const [action] = read(key)
+      const action = read(key).find((row) => !row.parked && !row.resolved)
       if (!action) break
       try {
         let prestationId: string | undefined

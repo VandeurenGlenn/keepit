@@ -1,6 +1,9 @@
 import { LiteElement, css, html, property } from '@vandeurenglenn/lite'
 import '@vandeurenglenn/lite-elements/icon.js'
-import { api } from '../api/client.js'
+import { api, ApiError } from '../api/client.js'
+import { materialPlacementRows, placedMaterialQuantity } from '../../helpers/material-placement.js'
+import { isClosedJob, planningJobOptions } from '../../helpers/planning-jobs.js'
+import { planningDraftFields, planningDraftInterval } from '../../helpers/planning-draft.js'
 import { confirmAction } from '../helpers/confirmation.js'
 import { showToast } from '../helpers/toast.js'
 import { findPlanningConflicts } from '../helpers/planning-conflicts.js'
@@ -29,10 +32,10 @@ const monthGrid = (month: Date): Date[] => {
 const timeValue = (iso: string) =>
   new Intl.DateTimeFormat('nl-BE', { hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(iso))
 
-const euroValue = new Intl.NumberFormat('nl-BE', { style: 'currency', currency: 'EUR' })
 const agendaDate = new Intl.DateTimeFormat('nl-BE', { weekday: 'long', day: 'numeric', month: 'long' })
 
 export class PlanningView extends LiteElement {
+  @property({ type: Object, consumes: true }) accessor user: User | undefined
   @property({ type: Object, consumes: true }) accessor jobs: Jobs = {}
   @property({ type: Object, consumes: true }) accessor users: Users = {}
   @property({ type: Object }) accessor visibleMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1)
@@ -48,17 +51,36 @@ export class PlanningView extends LiteElement {
   @property({ type: Array }) accessor selectedUsers: string[] = []
   @property({ type: String }) accessor startTime = '08:00'
   @property({ type: String }) accessor endTime = '16:30'
+  @property({ type: Number }) accessor endDayOffset = 0
+  @property({ type: String }) accessor copiedFromDate = ''
   @property({ type: String }) accessor notes = ''
   @property({ type: String }) accessor error = ''
   @property({ type: String }) accessor loadError = ''
+  @property({ type: Boolean }) accessor savingPlacement = false
+  @property({ type: String }) accessor placementError = ''
   editorBaseline = ''
+  private creationId = ''
+  private editorOpener?: HTMLElement
   private entriesRequest = 0
   private mobileLayout = matchMedia('(max-width: 720px)')
   private updateLayout = () => this.requestRender()
 
-  draftSignature(){return JSON.stringify([this.selectedDate,this.selectedJob,[...this.selectedUsers].sort(),this.startTime,this.endTime,this.notes])}
+  draftSignature(){return JSON.stringify([this.selectedDate,this.selectedJob,[...this.selectedUsers].sort(),this.startTime,this.endTime,this.endDayOffset,this.notes])}
   get editorDirty(){return this.editorOpen&&Boolean(this.editorBaseline)&&this.draftSignature()!==this.editorBaseline}
   onChange(){queueMicrotask(()=>{if(this.isConnected)setUnsavedChanges('planning',this.editorDirty)})}
+  get canEdit() { return this.user?.roles?.includes('admin') === true }
+
+  focusEditor() {
+    this.editorOpener = this.shadowRoot?.activeElement as HTMLElement | undefined
+    requestAnimationFrame(() => { if (this.editorOpen) this.shadowRoot?.querySelector<HTMLElement>('.editor-head button')?.focus() })
+  }
+
+  async closeEditor() {
+    if (this.saving || this.savingPlacement) return
+    if (this.editorDirty && !(await confirmAction({ title: 'Planning sluiten?', message: 'Niet-bewaarde wijzigingen aan de planning gaan verloren. Al afgevinkt materiaal blijft bewaard.', confirmLabel: 'Wijzigingen weggooien' }))) return
+    this.editorOpen = false
+    this.editorOpener?.focus()
+  }
 
   connectedCallback() {
     super.connectedCallback()
@@ -106,36 +128,73 @@ export class PlanningView extends LiteElement {
     return this.users?.[id]
   }
 
-  get selectedJobMaterials() {
-    return this.jobs?.[this.selectedJob]?.materials || []
+  async saveMaterialPlacement(index: number, value: boolean | number) {
+    const id = this.selectedJob
+    const job = this.jobs[id]
+    if (!job || this.savingPlacement || this.saving) return
+
+    this.savingPlacement = true
+    this.placementError = ''
+    try {
+      const updated = await api.setJobMaterialPlacement(id, index, value, job.updatedAt ?? '')
+      this.jobs = { ...this.jobs, [id]: updated }
+      showToast('Plaatsing bijgewerkt.')
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) {
+        try {
+          const updated = await api.getJob(id)
+          this.jobs = { ...this.jobs, [id]: updated }
+          this.placementError = error.message
+        } catch {
+          this.placementError = 'De lijst kon niet vernieuwd worden. Open Planning opnieuw en probeer nog eens.'
+        }
+      } else {
+        this.placementError = error instanceof ApiError ? error.message : 'De materiaalstatus kon niet worden opgeslagen.'
+      }
+    } finally {
+      this.savingPlacement = false
+    }
   }
 
   get draftInterval() {
-    return {
-      jobId: this.selectedJob,
-      userIds: this.selectedUsers,
-      start: new Date(`${this.selectedDate}T${this.startTime}:00`).toISOString(),
-      end: new Date(`${this.selectedDate}T${this.endTime}:00`).toISOString()
-    }
+    const interval = planningDraftInterval(this.selectedDate, this.startTime, this.endTime, this.endDayOffset)
+    return interval && { ...interval, jobId: this.selectedJob, userIds: this.selectedUsers }
   }
 
   get planningConflicts() {
-    try { return findPlanningConflicts(this.entries, this.draftInterval, this.editingId) }
-    catch { return [] }
+    const interval = this.draftInterval
+    return interval ? findPlanningConflicts(this.entries, interval, this.editingId || this.creationId) : []
   }
 
-  materialLabel(material: NonNullable<Job['materials']>[number]) {
-    if (material.kind === 'small-materials') {
-      const amount = Number(material.smallMaterialAmount ?? material.unitPrice)
-      return {
-        name: 'Klein materiaal',
-        detail: Number.isFinite(amount) && amount > 0 ? `Vaste toeslag · ${euroValue.format(amount)}` : 'Vaste toeslag'
-      }
-    }
-
-    const quantity = Number.isFinite(Number(material.quantity)) ? Number(material.quantity) : 1
-    const detail = [quantity, material.unit || 'st.'].join(' ')
-    return { name: material.name, detail }
+  renderMaterialList(rows: ReturnType<typeof materialPlacementRows>['remaining'], installed = false) {
+    return html`<ul class="job-materials-list">
+      ${rows.map(({ material, index }) => {
+        const original = this.jobs[this.selectedJob]?.materials?.[index] || material
+        const placed = placedMaterialQuantity(original)
+        return html`<li><label class="job-material-row">
+        <input type="checkbox" .checked=${installed} ?disabled=${this.savingPlacement || this.saving}
+          aria-label=${`${material.name}, ${material.quantity} ${material.unit || 'st.'}: geplaatst`}
+          @change=${(event: Event) => {
+            const input = event.target as HTMLInputElement
+            input.checked = installed
+            void this.saveMaterialPlacement(index, !installed)
+          }} />
+        <span class="job-material-name">${material.name}</span>
+        <span class="job-material-quantity">${material.quantity} ${material.unit || 'st.'}</span>
+      </label>
+      ${!installed && original.quantity > 1 ? html`<label class="partial-placement">Geplaatst aantal
+        <input type="number" step="any" min="0" max=${original.quantity} .value=${String(placed)}
+          aria-label=${`Geplaatst aantal: ${material.name}`} ?disabled=${this.savingPlacement || this.saving}
+          @change=${(event: Event) => {
+            const input = event.target as HTMLInputElement
+            const amount = input.valueAsNumber
+            const valid = input.validity.valid && Number.isFinite(amount)
+            input.value = String(placed)
+            if (valid && amount !== placed) void this.saveMaterialPlacement(index, amount)
+          }} />
+      </label>` : ''}
+      </li>`})}
+    </ul>`
   }
 
   async loadEntries() {
@@ -174,32 +233,64 @@ export class PlanningView extends LiteElement {
   }
 
   openNew(day = new Date()) {
+    if (!this.canEdit) return
+    this.creationId = crypto.randomUUID()
     this.editingId = ''
+    this.copiedFromDate = ''
     this.selectedDate = dateKey(day)
-    this.selectedJob = Object.keys(this.jobs || {}).find((id) => this.jobs[id].status !== 'completed') || ''
+    this.selectedJob = ''
     this.selectedUsers = []
     this.startTime = '08:00'
     this.endTime = '16:30'
+    this.endDayOffset = 0
     this.notes = ''
     this.error = ''
+    this.placementError = ''
     this.editorOpen = true
     this.editorBaseline = this.draftSignature()
+    this.focusEditor()
   }
 
   openEntry(entry: PlanningEntry, event?: Event) {
     event?.stopPropagation()
     const start = new Date(entry.start)
-    const end = new Date(entry.end)
     this.editingId = entry.id
+    this.copiedFromDate = ''
     this.selectedDate = dateKey(start)
-    this.selectedJob = entry.jobId
-    this.selectedUsers = [...entry.userIds]
-    this.startTime = `${String(start.getHours()).padStart(2, '0')}:${String(start.getMinutes()).padStart(2, '0')}`
-    this.endTime = `${String(end.getHours()).padStart(2, '0')}:${String(end.getMinutes()).padStart(2, '0')}`
-    this.notes = entry.notes || ''
+    this.applyDraftFields(entry)
     this.error = ''
+    this.placementError = ''
     this.editorOpen = true
     this.editorBaseline = this.draftSignature()
+    this.focusEditor()
+  }
+
+  applyDraftFields(entry: PlanningEntry) {
+    const draft = planningDraftFields(entry)
+    this.selectedJob = draft.jobId
+    this.selectedUsers = draft.userIds.filter((id) => Object.hasOwn(this.users, id))
+    this.startTime = draft.startTime
+    this.endTime = draft.endTime
+    this.endDayOffset = draft.endDayOffset
+    this.notes = draft.notes
+  }
+
+  async copyPlanning() {
+    if (!this.canEdit || this.saving || this.savingPlacement) return
+    const source = this.entries.find((entry) => entry.id === this.editingId)
+    if (!source) return
+    const job = this.jobs[source.jobId]
+    if (!job || isClosedJob(job)) { this.error = 'Heropen de job voor je deze planning kopieert.'; return }
+    if (this.editorDirty && !(await confirmAction({ title: 'Bewaarde planning kopiëren?', message: 'Niet-bewaarde wijzigingen worden niet overgenomen.', confirmLabel: 'Bewaarde planning kopiëren' }))) return
+    this.creationId = crypto.randomUUID()
+    this.editingId = ''
+    this.copiedFromDate = dateKey(new Date(source.start))
+    this.selectedDate = ''
+    this.applyDraftFields(source)
+    this.error = ''
+    this.placementError = ''
+    this.editorBaseline = this.draftSignature()
+    requestAnimationFrame(() => this.shadowRoot?.querySelector<HTMLInputElement>('.date-field input')?.focus())
   }
 
   toggleUser(id: string) {
@@ -209,35 +300,41 @@ export class PlanningView extends LiteElement {
   }
 
   async save() {
+    if (!this.canEdit || this.saving || this.savingPlacement) return
     if (!this.selectedJob || this.selectedUsers.length === 0) {
       this.error = 'Kies een job en minstens één medewerker.'
       return
     }
 
-    const start = new Date(`${this.selectedDate}T${this.startTime}:00`)
-    const end = new Date(`${this.selectedDate}T${this.endTime}:00`)
-    if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || end <= start) {
+    if (this.copiedFromDate && (!this.selectedDate || this.selectedDate === this.copiedFromDate)) {
+      this.error = 'Kies een andere datum voor de kopie.'
+      return
+    }
+    const input = this.draftInterval
+    if (!input) {
       this.error = 'Controleer de begin- en eindtijd.'
       return
     }
 
     this.saving = true
     this.error = ''
-    const input = {
-      jobId: this.selectedJob,
-      userIds: this.selectedUsers,
-      start: start.toISOString(),
-      end: end.toISOString(),
-      notes: this.notes
-    }
     try {
-      if (this.planningConflicts.length && !(await confirmAction({
+      const buffer = 30 * 60_000
+      const nearby = await api.getPlanning(
+        new Date(Date.parse(input.start) - buffer).toISOString(),
+        new Date(Date.parse(input.end) + buffer).toISOString())
+      const conflicts = findPlanningConflicts(nearby, input, this.editingId || this.creationId)
+      if (conflicts.length && !(await confirmAction({
         title: 'Planning bevat conflicten',
-        message: `${this.planningConflicts.length} conflict(en) gevonden. Toch bewaren?`,
+        message: conflicts.map((conflict) => `${this.jobFor(conflict.entry)?.name || 'Andere job'} · ${timeValue(conflict.entry.start)}–${timeValue(conflict.entry.end)}: ${conflict.kind === 'overlap' ? 'overlap' : 'minder dan 30 min reistijd'}`).join(' · '),
         confirmLabel: 'Toch bewaren'
       }))) return
-      if (this.editingId) await api.updatePlanning(this.editingId, input)
-      else await api.createPlanning(input)
+      if (!this.isConnected || !this.editorOpen) return
+      const payload = { ...input, notes: this.notes }
+      if (this.editingId) await api.updatePlanning(this.editingId, payload)
+      else await api.createPlanning({ ...payload, requestId: this.creationId })
+      const target = new Date(input.start)
+      this.visibleMonth = new Date(target.getFullYear(), target.getMonth(), 1)
       this.editorOpen = false
       setUnsavedChanges('planning',false)
       await this.loadEntries()
@@ -249,7 +346,7 @@ export class PlanningView extends LiteElement {
   }
 
   async removePlanning() {
-    if (!this.editingId || !(await confirmAction({ title: 'Planning verwijderen?', message: 'De werknemers zien deze planning daarna niet meer.', confirmLabel: 'Planning verwijderen' }))) return
+    if (!this.canEdit || this.saving || this.savingPlacement || !this.editingId || !(await confirmAction({ title: 'Planning verwijderen?', message: 'De werknemers zien deze planning daarna niet meer.', confirmLabel: 'Planning verwijderen' }))) return
     this.saving = true
     try {
       await api.deletePlanning(this.editingId)
@@ -331,10 +428,20 @@ export class PlanningView extends LiteElement {
     .job-materials { display:flex; flex-direction:column; gap:8px; padding:12px; border:1px solid var(--app-border); border-radius:12px; background:var(--app-panel); }
     .job-materials-head { display:flex; align-items:center; justify-content:space-between; gap:10px; color:var(--md-sys-color-on-surface); }
     .job-materials-head strong { font-size:.78rem; }
-    .job-materials-list { display:flex; flex-direction:column; gap:5px; margin:0; padding:0; list-style:none; }
-    .job-materials-list li { display:flex; align-items:baseline; justify-content:space-between; gap:12px; color:var(--md-sys-color-on-surface); font-size:.73rem; }
-    .job-materials-list li span:first-child { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-    .job-materials-list li span:last-child { flex:none; color:var(--md-sys-color-on-surface-variant); font-size:.67rem; }
+    .job-materials-list { margin:0; padding:0; list-style:none; }
+    .job-materials-list li + li { border-top:1px solid var(--app-border); }
+    .job-material-row { display:grid; grid-template-columns:18px minmax(0,1fr) auto; align-items:center; gap:9px; min-height:34px; padding:4px 0; color:var(--md-sys-color-on-surface); font-size:.73rem; cursor:pointer; }
+    .job-material-row input { width:16px; height:16px; padding:0; margin:0; accent-color:var(--app-accent); }
+    .job-material-name { overflow-wrap:anywhere; }
+    .job-material-quantity { color:var(--md-sys-color-on-surface-variant); font-size:.67rem; text-align:right; }
+    .job-materials[open] > summary { margin-bottom:8px; }
+    .job-materials > summary::before { content:'›'; color:var(--app-accent); font-size:1rem; }
+    .job-materials[open] > summary::before { transform:rotate(90deg); }
+    .job-materials-head strong { margin-right:auto; }
+    .partial-placement { flex-direction:row; align-items:center; justify-content:space-between; margin:0 0 6px 27px; font-size:.7rem; }
+    .partial-placement input { width:5.5rem; height:32px; }
+    .job-materials details { border-top:1px solid var(--app-border); padding-top:8px; }
+    .job-materials summary { cursor:pointer; color:var(--app-accent); font-size:.75rem; }
     .job-materials-empty { color:var(--md-sys-color-on-surface-variant); font-size:.7rem; font-weight:500; }
     .employee-list { display:flex; flex-direction:column; gap:6px; }
     .employee { position:relative; display:grid; grid-template-columns:36px minmax(0,1fr) 22px; align-items:center; gap:11px; min-height:58px; padding:8px 12px; overflow:hidden; border:1px solid var(--app-border); border-radius:12px; background:var(--app-panel); color:var(--md-sys-color-on-surface); cursor:pointer; }
@@ -352,7 +459,7 @@ export class PlanningView extends LiteElement {
     .conflicts { display:flex; flex-direction:column; gap:7px; padding:11px 12px; border:1px solid color-mix(in srgb,#f0a13a 35%,var(--app-border)); border-radius:var(--app-radius-control); background:color-mix(in srgb,#f0a13a 10%,transparent); }
     .conflicts strong { color:#e69a38; font-size:.76rem; }
     .conflicts span { color:var(--md-sys-color-on-surface-variant); font-size:.7rem; line-height:1.35; }
-    .editor-actions { display:flex; align-items:center; justify-content:flex-end; gap:9px; padding:15px 20px; border-top:1px solid var(--app-border); }
+    .editor-actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:9px; padding:15px 20px; border-top:1px solid var(--app-border); }
     .secondary,.danger { min-height:42px; padding:0 14px; border:1px solid var(--app-border); border-radius:var(--app-radius-control); background:var(--app-panel); font-weight:500; }
     .danger { margin-right:auto; color:var(--md-sys-color-error); }
     .calendar-toolbar { flex-wrap:wrap; }
@@ -402,43 +509,31 @@ export class PlanningView extends LiteElement {
   renderEditor() {
     if (!this.editorOpen) return ''
     const users = Object.entries(this.users || {}).sort(([, a], [, b]) => (a.name || a.email).localeCompare(b.name || b.email, 'nl'))
-    const jobs = Object.entries(this.jobs || {}).filter(([, job]) => job.status !== 'completed' || job === this.jobs[this.selectedJob])
+    const originalJobId = this.entries.find((entry) => entry.id === this.editingId)?.jobId
+    const jobs = planningJobOptions(this.jobs || {}, originalJobId)
+    const selectedJob = jobs.find(([id]) => id === this.selectedJob)?.[1]
+    const { remaining, placed } = materialPlacementRows(selectedJob?.materials)
     return html`
-      <div class="scrim" @click=${() => (this.editorOpen = false)}></div>
-      <aside class="editor" role="dialog" aria-modal="true" aria-label="Planning bewerken">
+      <div class="scrim" @click=${() => void this.closeEditor()}></div>
+      <aside class="editor" role="dialog" aria-modal="true" aria-label="Planning" @keydown=${(event: KeyboardEvent) => { if (event.key === 'Escape') void this.closeEditor() }}>
         <header class="editor-head">
-          <div><span class="eyebrow">Werkplanning</span><h2>${this.editingId ? 'Planning aanpassen' : 'Nieuwe planning'}</h2></div>
-          <button class="icon-button" aria-label="Sluiten" @click=${() => (this.editorOpen = false)}><custom-icon icon="close"></custom-icon></button>
+          <div><span class="eyebrow">Werkplanning</span><h2>${!this.canEdit ? 'Mijn planning' : this.editingId ? 'Planning aanpassen' : this.copiedFromDate ? 'Planning kopiëren' : 'Nieuwe planning'}</h2></div>
+          <button class="icon-button" aria-label="Sluiten" @click=${() => void this.closeEditor()}><custom-icon icon="close"></custom-icon></button>
         </header>
         <div class="editor-body">
           <label>Job
-            <select .value=${this.selectedJob} @change=${(event: Event) => (this.selectedJob = (event.target as HTMLSelectElement).value)}>
-              <option value="">Kies een job</option>
-              ${jobs.map(([id, job]) => html`<option value=${id} ?selected=${id === this.selectedJob}>${job.name}</option>`)}
+            <select .value=${this.selectedJob} ?disabled=${!this.canEdit || this.saving || this.savingPlacement} @change=${(event: Event) => {
+              this.selectedJob = (event.target as HTMLSelectElement).value
+              this.placementError = ''
+            }}>
+              <option value="" ?selected=${!selectedJob}>${jobs.length ? 'Kies een job' : 'Geen actieve jobs beschikbaar'}</option>
+              ${jobs.map(([id, job]) => html`<option value=${id} ?selected=${id === this.selectedJob}>${job.name}${isClosedJob(job) ? ' (afgerond)' : ''}</option>`)}
             </select>
           </label>
-          ${this.selectedJob
-            ? html`<section class="job-materials" aria-label="Materiaal voor deze job">
-                <div class="job-materials-head">
-                  <strong>Materiaal meenemen</strong>
-                  <span class="selection-count ${this.selectedJobMaterials.length ? 'active' : ''}">
-                    ${this.selectedJobMaterials.length} ${this.selectedJobMaterials.length === 1 ? 'regel' : 'regels'}
-                  </span>
-                </div>
-                ${this.selectedJobMaterials.length
-                  ? html`<ul class="job-materials-list">
-                      ${this.selectedJobMaterials.map((material) => {
-                        const label = this.materialLabel(material)
-                        return html`<li><span>${label.name}</span><span>${label.detail}</span></li>`
-                      })}
-                    </ul>`
-                  : html`<span class="job-materials-empty">Geen materiaal aan deze job gekoppeld.</span>`}
-              </section>`
-            : ''}
           <div class="time-row">
-            <label class="date-field">Datum<input type="date" .value=${this.selectedDate} @input=${(event: Event) => (this.selectedDate = (event.target as HTMLInputElement).value)} /></label>
-            <label>Van<input type="time" .value=${this.startTime} @input=${(event: Event) => (this.startTime = (event.target as HTMLInputElement).value)} /></label>
-            <label>Tot<input type="time" .value=${this.endTime} @input=${(event: Event) => (this.endTime = (event.target as HTMLInputElement).value)} /></label>
+            <label class="date-field">${this.copiedFromDate ? 'Nieuwe datum' : 'Datum'}<input ?disabled=${!this.canEdit || this.saving} type="date" .value=${this.selectedDate} @input=${(event: Event) => (this.selectedDate = (event.target as HTMLInputElement).value)} /></label>
+            <label>Van<input ?disabled=${!this.canEdit || this.saving} type="time" .value=${this.startTime} @input=${(event: Event) => (this.startTime = (event.target as HTMLInputElement).value)} /></label>
+            <label>${this.endDayOffset ? `Tot (+${this.endDayOffset} ${this.endDayOffset === 1 ? 'dag' : 'dagen'})` : 'Tot'}<input ?disabled=${!this.canEdit || this.saving} type="time" .value=${this.endTime} @input=${(event: Event) => (this.endTime = (event.target as HTMLInputElement).value)} /></label>
           </div>
           ${this.planningConflicts.length ? html`<div class="conflicts" role="alert"><strong>Controleer deze planning</strong>${this.planningConflicts.map((conflict) => html`<span>${conflict.userIds.map((id) => this.userFor(id)?.name || this.userFor(id)?.email || 'Medewerker').join(', ')}: ${conflict.kind === 'overlap' ? 'overlapt met' : 'minder dan 30 min reistijd na/voor'} ${this.jobFor(conflict.entry)?.name || 'een andere job'} (${timeValue(conflict.entry.start)}–${timeValue(conflict.entry.end)}).</span>`)}</div>` : ''}
           <div class="field-group">
@@ -447,17 +542,34 @@ export class PlanningView extends LiteElement {
               ${users.map(([id, user]) => html`<label class="employee ${this.selectedUsers.includes(id) ? 'selected' : ''}">
                 <span class="avatar">${(user.name || user.email || '?').charAt(0).toUpperCase()}</span>
                 <span class="employee-copy"><strong>${user.name || user.email}</strong><span>${user.email || 'Medewerker'}</span></span>
-                <input type="checkbox" aria-label=${`${user.name || user.email} selecteren`} .checked=${this.selectedUsers.includes(id)} @change=${() => this.toggleUser(id)} />
+                <input type="checkbox" ?disabled=${!this.canEdit || this.saving} aria-label=${`${user.name || user.email} selecteren`} .checked=${this.selectedUsers.includes(id)} @change=${() => this.toggleUser(id)} />
               </label>`)}
             </div>
           </div>
-          <label>Notitie (optioneel)<textarea placeholder="Materiaal meenemen, toegang, contactpersoon…" .value=${this.notes} @input=${(event: Event) => (this.notes = (event.target as HTMLTextAreaElement).value)}></textarea></label>
+          ${selectedJob && !isClosedJob(selectedJob)
+            ? html`<details class="job-materials" aria-label="Materiaal voor deze job">
+                <summary class="job-materials-head">
+                  <strong>Materiaal meenemen</strong>
+                  <span class="selection-count ${remaining.length ? 'active' : ''}">
+                    ${remaining.length} ${remaining.length === 1 ? 'regel' : 'regels'}
+                  </span>
+                </summary>
+                ${remaining.length
+                  ? html`<span class="job-materials-empty">Vink aan wat al geplaatst is. Dit wordt meteen opgeslagen op de job.</span>
+                      ${this.renderMaterialList(remaining)}`
+                  : html`<span class="job-materials-empty">${placed.length ? 'Niets meer mee te nemen.' : 'Geen materiaal aan deze job gekoppeld.'}</span>`}
+                ${placed.length ? html`<details><summary>Geplaatst (${placed.length})</summary>${this.renderMaterialList(placed, true)}</details>` : ''}
+                ${this.placementError ? html`<div class="form-error" role="alert">${this.placementError}</div>` : ''}
+              </details>`
+            : ''}
+          <label>Notitie (optioneel)<textarea ?readonly=${!this.canEdit || this.saving} placeholder="Materiaal meenemen, toegang, contactpersoon…" .value=${this.notes} @input=${(event: Event) => (this.notes = (event.target as HTMLTextAreaElement).value)}></textarea></label>
           ${this.error ? html`<div class="form-error">${this.error}</div>` : ''}
         </div>
         <footer class="editor-actions">
-          ${this.editingId ? html`<button class="danger" ?disabled=${this.saving} @click=${() => this.removePlanning()}>Verwijderen</button>` : ''}
-          <button class="secondary" ?disabled=${this.saving} @click=${() => (this.editorOpen = false)}>Annuleren</button>
-          <button class="primary" ?disabled=${this.saving} @click=${() => this.save()}>${this.saving ? 'Bewaren…' : 'Bewaren'}</button>
+          ${this.canEdit && this.editingId ? html`<button class="danger" ?disabled=${this.saving || this.savingPlacement} @click=${() => this.removePlanning()}>Verwijderen</button>
+            <button type="button" class="secondary" ?disabled=${this.saving || this.savingPlacement} @click=${() => void this.copyPlanning()}>Kopiëren</button>` : ''}
+          <button class="secondary" ?disabled=${this.saving} @click=${() => void this.closeEditor()}>${this.canEdit ? 'Annuleren' : 'Sluiten'}</button>
+          ${this.canEdit ? html`<button class="primary" ?disabled=${this.saving || this.savingPlacement} @click=${() => this.save()}>${this.saving ? 'Bewaren…' : 'Bewaren'}</button>` : ''}
         </footer>
       </aside>`
   }
@@ -472,7 +584,7 @@ export class PlanningView extends LiteElement {
     return html`
       <header class="page-header">
         <div class="heading"><span class="heading-icon"><custom-icon icon="calendar_month"></custom-icon></span><div><span class="eyebrow">Teamoverzicht</span><h1>Planning</h1><p class="subtitle">Plan jobs en medewerkers in één overzicht.</p></div></div>
-        <button class="primary" aria-label="Nieuwe planning" @click=${() => this.openNew()}><custom-icon icon="add"></custom-icon><span>Nieuwe planning</span></button>
+        ${this.canEdit ? html`<button class="primary" aria-label="Nieuwe planning" @click=${() => this.openNew()}><custom-icon icon="add"></custom-icon><span>Nieuwe planning</span></button>` : ''}
       </header>
       ${this.error && !this.editorOpen ? html`<div class="page-error">${this.error}</div>` : ''}
       ${this.loadError ? html`<div class="page-error" role="alert">${this.loadError}

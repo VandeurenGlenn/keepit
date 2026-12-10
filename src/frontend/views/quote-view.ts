@@ -5,12 +5,17 @@ import { api } from '../api/client.js'
 import { showToast } from '../helpers/toast.js'
 import { setUnsavedChanges } from '../helpers/unsaved-changes.js'
 import { mergeMaterialRows } from '../helpers/material-merge.js'
+import { parseQuoteLaborPricing, quoteHourlyLaborAmount } from '../../helpers/quote-labor.js'
 const labels:Record<QuoteStatus,string>={draft:'Concept',sent:'Verzonden',approved:'Goedgekeurd',rejected:'Afgewezen'}
 const euro=new Intl.NumberFormat('nl-BE',{style:'currency',currency:'EUR'})
+const hoursFormat = new Intl.NumberFormat('nl-BE', { maximumFractionDigits: 2 })
 export class QuoteView extends LiteElement{
  @property({type:Object}) accessor jobs:Jobs={};@property({type:Object}) accessor quote:Quote|undefined
  @property({type:String}) accessor name=`Offerte ${new Date().toLocaleDateString('nl-BE')}`;@property({type:String}) accessor selectedJob='';@property({type:String}) accessor status:QuoteStatus='draft';@property({type:String}) accessor notes='';@property({type:String}) accessor validUntil='';@property({type:Array}) accessor materials:MaterialLine[]=[]
- @property({type:Number}) accessor laborAmount=0;@property({type:Number}) accessor discountAmount=0;@property({type:Number}) accessor vatRate=21
+ @property({type:Number}) accessor fixedLaborAmount=0;@property({type:Number}) accessor discountAmount=0;@property({type:Number}) accessor vatRate=21
+ @property({ type: String }) accessor laborMode: 'hours' | 'fixed' = 'hours'
+ @property({ type: String }) accessor laborHours = ''
+ @property({ type: String }) accessor laborRate = ''
  @property({type:String}) accessor description='';@property({type:Number}) accessor quantity=1;@property({type:Number}) accessor unitPrice=0;@property({type:Boolean}) accessor saving=false;@property({type:String}) accessor message=''
  @property({type:Boolean}) accessor pickerOpen=false;@property({type:String}) accessor pickerQuery='';@property({type:Array}) accessor products:ShopProduct[]=[];@property({type:Boolean}) accessor pickerLoading=false;@property({type:Object}) accessor quantities:Record<string,number>={};@property({type:String}) accessor importSource:'desco'|'alelek'='desco';@property({type:String}) accessor importText='';@property({type:Boolean}) accessor importing=false;@property({type:Array}) accessor unmatched:string[]=[]
  synced='';timer?:ReturnType<typeof setTimeout>;token=0;previousFocus?:HTMLElement
@@ -20,18 +25,40 @@ export class QuoteView extends LiteElement{
  syncQuote(quote=this.quote){if(quote&&this.quoteMarker(quote)!==this.synced)this.load(quote)}
  onChange(key:string,value:unknown){if(key==='quote'&&value)this.syncQuote(value as Quote);queueMicrotask(()=>{if(this.isConnected)setUnsavedChanges('quote',this.dirty)})}
  disconnectedCallback(){this.token++;clearTimeout(this.timer);setUnsavedChanges('quote',false);super.disconnectedCallback()}
- load(q:Quote){this.synced=this.quoteMarker(q);this.name=q.name;this.selectedJob=q.jobId;this.status=q.status;this.notes=q.notes||'';this.validUntil=q.validUntil||'';this.materials=structuredClone(q.materials||[]);this.laborAmount=q.laborAmount||0;this.discountAmount=q.discountAmount||0;this.vatRate=q.vatRate??21}
+ load(q:Quote){this.synced=this.quoteMarker(q);this.name=q.name;this.selectedJob=q.jobId;this.status=q.status;this.notes=q.notes||'';this.validUntil=q.validUntil||'';this.materials=structuredClone(q.materials||[]);this.fixedLaborAmount=q.laborAmount||0;this.laborMode=q.laborPricing||!q.laborAmount?'hours':'fixed';this.laborHours=q.laborPricing?String(q.laborPricing.hours).replace('.',','):'';this.laborRate=q.laborPricing?String(q.laborPricing.hourlyRate).replace('.',','):'';this.discountAmount=q.discountAmount||0;this.vatRate=q.vatRate??21}
+
+ get laborPricing() {
+   return this.laborMode === 'hours' ? parseQuoteLaborPricing(this.laborHours, this.laborRate) : undefined
+ }
+
+ get laborAmount() {
+   const pricing = this.laborPricing
+   return this.laborMode === 'fixed' ? this.fixedLaborAmount : pricing ? quoteHourlyLaborAmount(pricing) : 0
+ }
+
+ get laborDirty() {
+   const original = this.quote?.laborPricing
+   if (this.laborMode === 'fixed') return !!original || this.fixedLaborAmount !== (this.quote?.laborAmount || 0)
+   if (!original) return Boolean(this.quote?.laborAmount || this.laborHours.trim() || this.laborRate.trim())
+   const draft = this.laborPricing
+   return draft?.hours !== original.hours || draft?.hourlyRate !== original.hourlyRate
+ }
  get materialTotal(){return this.materials.reduce((sum,item)=>sum+item.quantity*(item.unitPrice||0),0)}get subtotal(){return this.materialTotal+this.laborAmount}get net(){return Math.max(0,this.subtotal-this.discountAmount)}get vat(){return this.net*this.vatRate/100}get total(){return this.net+this.vat}
- get dirty(){if(!this.quote)return Boolean(this.selectedJob||this.materials.length||this.notes||this.laborAmount||this.discountAmount);return this.name.trim()!==this.quote.name||this.selectedJob!==this.quote.jobId||this.status!==this.quote.status||this.notes.trim()!==(this.quote.notes||'')||this.validUntil!==(this.quote.validUntil||'')||this.laborAmount!==(this.quote.laborAmount||0)||this.discountAmount!==(this.quote.discountAmount||0)||this.vatRate!==(this.quote.vatRate??21)||JSON.stringify(this.materials)!==JSON.stringify(this.quote.materials||[])}
+ get dirty(){if(!this.quote)return Boolean(this.selectedJob||this.materials.length||this.notes||this.laborHours.trim()||this.laborRate.trim()||this.laborAmount||this.discountAmount);return this.name.trim()!==this.quote.name||this.selectedJob!==this.quote.jobId||this.status!==this.quote.status||this.notes.trim()!==(this.quote.notes||'')||this.validUntil!==(this.quote.validUntil||'')||this.laborDirty||this.discountAmount!==(this.quote.discountAmount||0)||this.vatRate!==(this.quote.vatRate??21)||JSON.stringify(this.materials)!==JSON.stringify(this.quote.materials||[])}
  merge(incoming:MaterialLine[]){this.materials=mergeMaterialRows(this.materials,incoming)}
  addManual(){const name=this.description.trim();if(!name||this.quantity<=0||this.unitPrice<0)return showToast('Controleer omschrijving, aantal en prijs.');this.merge([{name,quantity:this.quantity,unitPrice:this.unitPrice}]);this.description='';this.quantity=1;this.unitPrice=0}
  update(index:number,key:'quantity'|'unitPrice',value:number){this.materials=this.materials.map((item,current)=>current===index?{...item,[key]:Number.isFinite(value)&&value>=0?value:0}:item)}
  async save(){
+   if(this.saving)return
    if(!this.name.trim()||!this.selectedJob)return showToast('Geef een naam en kies een job.')
+   const laborPricing = this.laborPricing
+   if(this.laborMode === 'hours' && !laborPricing && (this.laborHours.trim() || this.laborRate.trim())) {
+     return showToast('Vul het aantal uren én het uurtarief in, met maximaal twee decimalen.')
+   }
    this.saving=true
    this.message=''
    const route=location.hash
-   const input={name:this.name.trim(),jobId:this.selectedJob,status:this.status,materials:this.materials,notes:this.notes.trim(),validUntil:this.validUntil,laborAmount:this.laborAmount,discountAmount:this.discountAmount,vatRate:this.vatRate}
+   const input={name:this.name.trim(),jobId:this.selectedJob,status:this.status,materials:this.materials,notes:this.notes.trim(),validUntil:this.validUntil,laborPricing:laborPricing || null,laborAmount:this.laborAmount,discountAmount:this.discountAmount,vatRate:this.vatRate}
    try{
      const saved=this.quote?.id?await api.updateQuote(this.quote.id,input):await api.createQuote(input)
      if(!this.isConnected||location.hash!==route)return
@@ -55,7 +82,7 @@ export class QuoteView extends LiteElement{
  async importCart(){if(!this.importText.trim())return showToast('Plak eerst winkelwagenregels.');this.importing=true;try{const result=await api.importShopCart(this.importSource,this.importText.trim());this.merge(result.materials);this.unmatched=result.unmatched;showToast(`${result.materials.length} regels geïmporteerd.`)}catch(error){console.error(error);showToast('Importeren mislukt.')}finally{this.importing=false}}
  pickerKey(event:KeyboardEvent){if(event.key==='Escape'){event.preventDefault();this.closePicker();return}if(event.key!=='Tab')return;const items=Array.from(this.shadowRoot?.querySelectorAll<HTMLElement>('.picker button,.picker input,.picker select,.picker textarea,.picker summary')||[]).filter(item=>!item.hasAttribute('disabled'));if(!items.length)return;const first=items[0],last=items.at(-1)!;if(event.shiftKey&&this.shadowRoot?.activeElement===first){event.preventDefault();last.focus()}else if(!event.shiftKey&&this.shadowRoot?.activeElement===last){event.preventDefault();first.focus()}}
  formatDate(value?:string){if(!value)return '—';const date=new Date(value.length===10?`${value}T12:00:00`:value);return Number.isFinite(date.getTime())?date.toLocaleDateString('nl-BE'):'—'}
- renderPrintDocument(){const job=this.jobs[this.selectedJob];const date=this.quote?.createdAt||new Date().toISOString();const reference=this.quote?.id?String(this.quote.id).slice(0,8).toUpperCase():'CONCEPT';return html`<article class="print-document" aria-hidden="true"><header class="print-head"><img class="print-brand" src="/assets/dimac.svg" alt="Dimac" /><div class="print-title"><span class="print-kicker">Offerte</span><h1>${this.name||'Naamloze offerte'}</h1></div></header><section class="print-meta"><div class="print-meta-block wide"><span class="print-label">Klant / werf</span><strong>${job?.name||'Nog geen job geselecteerd'}</strong><span>${job?.place?.formattedAddress||'Adres niet beschikbaar'}</span></div><div class="print-meta-block"><span class="print-label">Offertedatum</span><strong>${this.formatDate(date)}</strong></div><div class="print-meta-block"><span class="print-label">Geldig tot</span><strong>${this.formatDate(this.validUntil)}</strong></div><div class="print-meta-block"><span class="print-label">Referentie</span><strong>${reference}</strong></div><div class="print-meta-block"><span class="print-label">Status</span><strong>${labels[this.status]}</strong></div></section><table class="print-table"><thead><tr><th>Omschrijving</th><th>Aantal</th><th>Eenheidsprijs</th><th>Totaal</th></tr></thead><tbody>${this.materials.map(item=>html`<tr><td class="print-description"><strong>${item.name}</strong>${item.articleNumber||item.description?html`<span>${item.articleNumber||item.description}</span>`:''}</td><td>${item.quantity}${item.unit?` ${item.unit}`:''}</td><td>${euro.format(item.unitPrice||0)}</td><td>${euro.format(item.quantity*(item.unitPrice||0))}</td></tr>`)}${this.laborAmount>0?html`<tr><td class="print-description"><strong>Werkuren en uitvoering</strong></td><td>1</td><td>${euro.format(this.laborAmount)}</td><td>${euro.format(this.laborAmount)}</td></tr>`:''}${!this.materials.length&&!this.laborAmount?html`<tr><td class="print-empty" colspan="4">Nog geen offertelijnen.</td></tr>`:''}</tbody></table><section class="print-summary"><div class="print-notes">${this.notes?html`<h2>Opmerkingen</h2><p>${this.notes}</p>`:''}</div><div class="print-totals"><div class="print-total"><span>Subtotaal</span><strong>${euro.format(this.subtotal)}</strong></div>${this.discountAmount?html`<div class="print-total"><span>Korting</span><strong>− ${euro.format(this.discountAmount)}</strong></div>`:''}<div class="print-total"><span>Btw (${this.vatRate}%)</span><strong>${euro.format(this.vat)}</strong></div><div class="print-total grand"><span>Totaal</span><strong>${euro.format(this.total)}</strong></div></div></section><footer class="print-footer">Deze offerte is geldig tot ${this.formatDate(this.validUntil)}.</footer></article>`}
+ renderPrintDocument(){const job=this.jobs[this.selectedJob];const date=this.quote?.createdAt||new Date().toISOString();const reference=this.quote?.id?String(this.quote.id).slice(0,8).toUpperCase():'CONCEPT';return html`<article class="print-document" aria-hidden="true"><header class="print-head"><img class="print-brand" src="/assets/dimac.svg" alt="Dimac" /><div class="print-title"><span class="print-kicker">Offerte</span><h1>${this.name||'Naamloze offerte'}</h1></div></header><section class="print-meta"><div class="print-meta-block wide"><span class="print-label">Klant / werf</span><strong>${job?.name||'Nog geen job geselecteerd'}</strong><span>${job?.place?.formattedAddress||'Adres niet beschikbaar'}</span></div><div class="print-meta-block"><span class="print-label">Offertedatum</span><strong>${this.formatDate(date)}</strong></div><div class="print-meta-block"><span class="print-label">Geldig tot</span><strong>${this.formatDate(this.validUntil)}</strong></div><div class="print-meta-block"><span class="print-label">Referentie</span><strong>${reference}</strong></div><div class="print-meta-block"><span class="print-label">Status</span><strong>${labels[this.status]}</strong></div></section><table class="print-table"><thead><tr><th>Omschrijving</th><th>Aantal</th><th>Eenheidsprijs</th><th>Totaal</th></tr></thead><tbody>${this.materials.map(item=>html`<tr><td class="print-description"><strong>${item.name}</strong>${item.articleNumber||item.description?html`<span>${item.articleNumber||item.description}</span>`:''}</td><td>${item.quantity}${item.unit?` ${item.unit}`:''}</td><td>${euro.format(item.unitPrice||0)}</td><td>${euro.format(item.quantity*(item.unitPrice||0))}</td></tr>`)}${(this.laborAmount>0||this.laborPricing)?html`<tr><td class="print-description"><strong>Werkuren en uitvoering</strong></td><td>${this.laborPricing ? `${hoursFormat.format(this.laborPricing.hours)} u` : 1}</td><td>${euro.format(this.laborPricing?.hourlyRate ?? this.laborAmount)}</td><td>${euro.format(this.laborAmount)}</td></tr>`:''}${!this.materials.length&&!this.laborAmount&&!this.laborPricing?html`<tr><td class="print-empty" colspan="4">Nog geen offertelijnen.</td></tr>`:''}</tbody></table><section class="print-summary"><div class="print-notes">${this.notes?html`<h2>Opmerkingen</h2><p>${this.notes}</p>`:''}</div><div class="print-totals"><div class="print-total"><span>Subtotaal</span><strong>${euro.format(this.subtotal)}</strong></div>${this.discountAmount?html`<div class="print-total"><span>Korting</span><strong>− ${euro.format(this.discountAmount)}</strong></div>`:''}<div class="print-total"><span>Btw (${this.vatRate}%)</span><strong>${euro.format(this.vat)}</strong></div><div class="print-total grand"><span>Totaal</span><strong>${euro.format(this.total)}</strong></div></div></section><footer class="print-footer">Deze offerte is geldig tot ${this.formatDate(this.validUntil)}.</footer></article>`}
  renderPicker(){return html`<div class="layer" @click=${(event:Event)=>{if(event.target===event.currentTarget)this.closePicker()}}><aside class="picker" role="dialog" aria-modal="true" aria-label="Materiaal toevoegen" @keydown=${(event:KeyboardEvent)=>this.pickerKey(event)}><header class="picker-head"><div><h3>Materiaal toevoegen</h3><p>Zoek in Desco en Alelek of kies een vaak gebruikt artikel.</p></div><button class="close" aria-label="Sluiten" @click=${()=>this.closePicker()}><custom-icon icon="close"></custom-icon></button></header><div class="tools"><input type="search" aria-label="Materiaal zoeken" placeholder="Zoek naam, merk of artikelnummer…" .value=${this.pickerQuery} @input=${(event:Event)=>this.search(event)} /></div><div class="picker-body">${this.pickerLoading?html`<div class="empty">Materialen laden…</div>`:this.products.length?html`<div class="products">${this.products.map(product=>html`<article class="product">${product.image?html`<img src=${product.image} alt="" loading="lazy" />`:html`<span class="placeholder">${product.source==='desco'?'D':'A'}</span>`}<div class="product-copy"><strong>${product.name}</strong><small>${product.articleNumber||product.productNumber||product.source} · ${euro.format(product.price)}</small></div><input type="number" min="1" aria-label=${`Aantal ${product.name}`} .value=${String(this.quantities[product.id]||1)} @input=${(event:Event)=>(this.quantities={...this.quantities,[product.id]:Math.max(1,Number((event.target as HTMLInputElement).value)||1)})} /><button @click=${()=>this.addProduct(product)}>Toevoegen</button></article>`)}</div>`:html`<div class="empty">Geen materialen gevonden.</div>`}<details class="import"><summary>Winkelwagen importeren</summary><div class="import-grid"><select aria-label="Leverancier" .value=${this.importSource} @change=${(event:Event)=>(this.importSource=(event.target as HTMLSelectElement).value as 'desco'|'alelek')}><option value="desco">Desco</option><option value="alelek">Alelek</option></select><textarea aria-label="Winkelwagenregels" placeholder="Plak artikelnummer, omschrijving en aantal…" .value=${this.importText} @input=${(event:Event)=>(this.importText=(event.target as HTMLTextAreaElement).value)}></textarea><button class="button" ?disabled=${this.importing} @click=${()=>this.importCart()}>${this.importing?'Importeren…':'Importeren'}</button>${this.unmatched.length?html`<p>${this.unmatched.length} regels niet herkend.</p>`:''}</div></details></div><footer class="picker-foot"><span>${this.materials.length} regels · ${euro.format(this.total)}</span><button class="button primary" @click=${()=>this.closePicker()}>Klaar</button></footer></aside></div>`}
  render() {
    const job = this.jobs[this.selectedJob]
@@ -90,10 +117,21 @@ export class QuoteView extends LiteElement{
            <label class="field">Status<select @change=${(event: Event) => { this.status = read(event) as QuoteStatus }}>${Object.entries(labels).map(([value, label]) => html`<option value=${value} ?selected=${value === this.status}>${label}</option>`)}</select></label>
            <label class="field">Geldig tot<input type="date" .value=${this.validUntil} @input=${(event: Event) => { this.validUntil = read(event) }}></label>
          </div>
-         <details class="quote-extra" ?open=${Boolean(this.quote?.notes || this.quote?.laborAmount || this.quote?.discountAmount || (this.quote?.vatRate ?? 21) !== 21)}>
-           <summary>Werkbedrag, korting, btw en notities</summary>
+         <div class="quote-labor" role="group" aria-labelledby="quote-labor-title">
+           <h3 id="quote-labor-title">Werk</h3>
+           <label class="field">Berekening<select @change=${(event: Event) => { this.laborMode = read(event) === 'fixed' ? 'fixed' : 'hours' }}>
+             <option value="hours" ?selected=${this.laborMode === 'hours'}>Uren × uurtarief</option>
+             <option value="fixed" ?selected=${this.laborMode === 'fixed'}>Vast werkbedrag</option>
+           </select></label>
+           ${this.laborMode === 'hours' ? html`<div class="details-pair">
+             <label class="field">Aantal uren<input type="text" inputmode="decimal" placeholder="bv. 3,5" .value=${this.laborHours} @input=${(event: Event) => { this.laborHours = read(event) }}></label>
+             <label class="field">Uurtarief (€/uur)<input type="text" inputmode="decimal" placeholder="bv. 65,00" .value=${this.laborRate} @input=${(event: Event) => { this.laborRate = read(event) }}></label>
+           </div>` : html`<label class="field">Werkbedrag (€)<input type="number" min="0" step="0.01" .value=${String(this.fixedLaborAmount)} @input=${(event: Event) => { this.fixedLaborAmount = money(event) }}></label>`}
+           <div class="total-line"><span>Werk excl. btw</span><strong aria-live="polite">${euro.format(this.laborAmount)}</strong></div>
+         </div>
+         <details class="quote-extra" ?open=${Boolean(this.quote?.notes || this.quote?.discountAmount || (this.quote?.vatRate ?? 21) !== 21)}>
+           <summary>Korting, btw en notities</summary>
            <div class="financials">
-             <label class="field">Werkbedrag (€)<input type="number" min="0" step="0.01" .value=${String(this.laborAmount)} @input=${(event: Event) => { this.laborAmount = money(event) }}></label>
              <label class="field">Vaste korting (€)<input type="number" min="0" step="0.01" .value=${String(this.discountAmount)} @input=${(event: Event) => { this.discountAmount = money(event) }}></label>
              <label class="field">Btw (%)<input type="number" min="0" max="100" step="0.01" .value=${String(this.vatRate)} @input=${(event: Event) => { this.vatRate = Math.min(100, money(event)) }}></label>
            </div>
@@ -142,6 +180,8 @@ QuoteView.styles = [...QuoteView.styles, css`
     .eyebrow { color:var(--app-accent-label); }
     .settings { position:static; }
     .settings h2 { font-size:1rem; }
+    .quote-labor { display:grid; gap:9px; border-top:1px solid var(--app-border); padding-top:11px; }
+    .quote-labor h3 { font-size:.92rem; }
     .details-pair { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:8px; }
     .details-pair input,.details-pair select { min-width:0; }
     .quote-extra,.manual-details { border-top:1px solid var(--app-border); }

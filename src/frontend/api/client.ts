@@ -2,7 +2,9 @@ import {
   Job,
   JobNote,
   JobCompletionCheck,
+  JobBillingReview,
   Invoice,
+  InvoiceHourSelection,
   User,
   Company,
   Prestation,
@@ -151,11 +153,24 @@ class ApiClient {
     return this.request('GET', `/job/${jobId}/completion-check`)
   }
 
+  async getJobBillingReview(jobId: jobId, signal?: AbortSignal): Promise<JobBillingReview> {
+    return this.request('GET', `/job/${encodeURIComponent(jobId)}/billing-review`, undefined, signal)
+  }
+
   async addJobNote(jobId: string, id: string, text: string): Promise<{ notes: JobNote[] }> {
     return this.request('POST', `/job/${encodeURIComponent(jobId)}/notes`, { id, text })
   }
 
-  async updateJob(jobId: jobId, updates: Omit<Partial<Job>, 'customerId'> & { customerId?: string | null }): Promise<Job> {
+  async setJobMaterialPlacement(jobId: string, index: number, value: boolean | number, expectedUpdatedAt: string): Promise<Job> {
+    return this.request('PATCH', `/job/${encodeURIComponent(jobId)}/material-placement`, {
+      index, expectedUpdatedAt, ...(typeof value === 'number' ? { placedQuantity: value } : { placed: value })
+    })
+  }
+
+  async updateJob(jobId: jobId, updates: Omit<Partial<Job>, 'customerId'> & {
+    customerId?: string | null
+    expectedMaterialsUpdatedAt?: string
+  }): Promise<Job> {
     return this.request('PATCH', `/job/${jobId}`, updates)
   }
 
@@ -169,7 +184,7 @@ class ApiClient {
     return this.request('GET', `/planning?${params.toString()}`)
   }
 
-  async createPlanning(input: Pick<PlanningEntry, 'jobId' | 'userIds' | 'start' | 'end' | 'notes'>) {
+  async createPlanning(input: Pick<PlanningEntry, 'jobId' | 'userIds' | 'start' | 'end' | 'notes'> & { requestId: string }) {
     return this.request<PlanningEntry>('POST', '/planning', input)
   }
 
@@ -223,7 +238,7 @@ class ApiClient {
   }
 
   async createInvoice(
-    invoice: Partial<Invoice> & { company: string; job: string; user: string }
+    invoice: Partial<Invoice> & { company: string; job: string; user: string; hourSelection?: InvoiceHourSelection[] }
   ): Promise<{ uuid: string; content: Invoice }> {
     return this.request('POST', '/invoices', invoice)
   }
@@ -245,7 +260,7 @@ class ApiClient {
     return this.request('POST', '/invoices', { quoteId, company })
   }
 
-  async updateInvoice(invoiceId: invoiceId, updates: Partial<Invoice>): Promise<Invoice> {
+  async updateInvoice(invoiceId: invoiceId, updates: Partial<Invoice> & { expectedUpdatedAt?: string }): Promise<Invoice> {
     const { content } = await this.request<{ content: Invoice }>('PATCH', `/invoice/${invoiceId}`, updates)
     return content
   }

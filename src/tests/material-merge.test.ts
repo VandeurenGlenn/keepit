@@ -25,3 +25,8 @@ test('een vrije regel wordt niet met een catalogusartikel of toeslag samengevoeg
   const surcharge: MaterialLine = { ...free, kind: 'small-materials' }
   assert.deepEqual(mergeMaterialRows([row, surcharge], [free]), [row, surcharge, free])
 })
+
+test('nieuwe exemplaren worden niet als geplaatst beschouwd door een eerdere regel samen te voegen', () => {
+  const placed = { ...row, placed: true }
+  assert.deepEqual(mergeMaterialRows([placed, row], [row]), [placed, { ...row, quantity: 4 }])
+})

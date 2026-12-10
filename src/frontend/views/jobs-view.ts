@@ -3,6 +3,7 @@ import '@vandeurenglenn/lite-elements/icon.js'
 import { JobsMixin } from '../mixins/jobs.js'
 import { Job, Jobs } from '../../types/index.js'
 import { directorySearch } from '../helpers/directory-search.js'
+import { isClosedJob } from '../../helpers/planning-jobs.js'
 
 const jobsMixin = JobsMixin(LiteElement)
 
@@ -445,7 +446,7 @@ export class JobsView extends jobsMixin {
     const matches = directorySearch(this.searchQuery)
     return Object.entries((this.jobs as Jobs) || {})
       .filter(([, job]) => {
-        const completed = job.status === 'completed'
+        const completed = isClosedJob(job)
         if (this.statusFilter === 'active' && completed) return false
         if (this.statusFilter === 'completed' && !completed) return false
         if (this.customerFilter && job.customerId !== this.customerFilter) return false
@@ -453,8 +454,8 @@ export class JobsView extends jobsMixin {
         return matches(job.name, customer?.name, job.description, job.place?.formattedAddress)
       })
       .sort(([, left], [, right]) => {
-        const leftCompleted = left.status === 'completed' ? 1 : 0
-        const rightCompleted = right.status === 'completed' ? 1 : 0
+        const leftCompleted = Number(isClosedJob(left))
+        const rightCompleted = Number(isClosedJob(right))
         return leftCompleted - rightCompleted || left.name.localeCompare(right.name, 'nl')
       })
   }
@@ -466,7 +467,7 @@ export class JobsView extends jobsMixin {
   render() {
     const allJobs = Object.values((this.jobs as Jobs) || {})
     const visibleJobs = this.visibleJobs
-    const activeCount = allJobs.filter((job) => job.status !== 'completed').length
+    const activeCount = allJobs.filter((job) => !isClosedJob(job)).length
     const filtered = Boolean(this.searchQuery.trim() || this.customerFilter)
     const resetFilters = () => { this.searchQuery = ''; this.customerFilter = ''; this.statusFilter = 'all' }
 
@@ -546,8 +547,8 @@ export class JobsView extends jobsMixin {
                     <h3 class="job-title">${job.name || 'Naamloze job'}</h3>
                     <p class="job-address">${job.place?.formattedAddress || 'Locatie ontbreekt'}</p>
                     <div class="job-meta">
-                      <span class="status ${job.status === 'completed' ? 'completed' : ''}">
-                        ${job.status === 'completed' ? 'Afgerond' : 'Actief'}
+                      <span class="status ${isClosedJob(job) ? 'completed' : ''}">
+                        ${isClosedJob(job) ? 'Afgerond' : 'Actief'}
                       </span>
                       ${job.customerId ? html`<span>${this.customerName(job)}</span>` : ''}
                       <span class="material-count">${job.materials?.length || 0} ${job.materials?.length === 1 ? 'materiaalregel' : 'materiaalregels'}</span>
@@ -560,10 +561,10 @@ export class JobsView extends jobsMixin {
                 ${this.user?.roles?.includes('admin') ? html`<button
                   type="button"
                   class="delete-button"
-                  aria-label=${`${job.name || 'job'} ${job.status === 'completed' ? 'heropenen' : 'archiveren'}`}
-                  title=${job.status === 'completed' ? 'Job heropenen' : 'Job archiveren'}
+                  aria-label=${`${job.name || 'job'} ${isClosedJob(job) ? 'heropenen' : 'archiveren'}`}
+                  title=${isClosedJob(job) ? 'Job heropenen' : 'Job archiveren'}
                   @click=${() => this._deleteJob(key)}>
-                  <custom-icon icon=${job.status === 'completed' ? 'unarchive' : 'archive'}></custom-icon>
+                  <custom-icon icon=${isClosedJob(job) ? 'unarchive' : 'archive'}></custom-icon>
                 </button>` : ''}
               </article>`
             )}

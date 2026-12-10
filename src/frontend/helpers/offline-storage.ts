@@ -1,5 +1,16 @@
 export type StoredAction = { id: string }
 
+export function setWorkActionParked<T extends StoredAction & { parked?: boolean; resolved?: boolean; prestationId?: string }>(
+  actions: T[], id: string, parked: boolean, resolved = false
+): T[] {
+  const selected = actions.find((action) => action.id === id)
+  if (!selected) return actions
+  const parent = selected.prestationId?.startsWith('pending:') ? selected.prestationId.slice(8) : id
+  return actions.map((action) => action.id === id || action.id === parent || action.prestationId === `pending:${parent}`
+    ? { ...action, parked: parked || undefined, resolved: resolved || undefined }
+    : action)
+}
+
 export function completeStoredWorkAction<T extends StoredAction & { prestationId?: string }>(
   current: T[], id: string, prestationId?: string
 ): T[] {

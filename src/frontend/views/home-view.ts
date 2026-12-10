@@ -1,7 +1,9 @@
 import { LiteElement, html, css, property } from '@vandeurenglenn/lite'
 import '@vandeurenglenn/lite-elements/icon.js'
 import { api } from '../api/client.js'
-import type { AppSettings, Prestation } from '../../types/index.js'
+import type { AppSettings, PlanningEntry, Prestation } from '../../types/index.js'
+import { workdayPlan } from '../../helpers/workday.js'
+import { materialPlacementRows } from '../../helpers/material-placement.js'
 import { setCachedAppSettings } from '../helpers/place-settings.js'
 import { showToast } from '../helpers/toast.js'
 
@@ -10,55 +12,69 @@ export class HomeView extends LiteElement {
   @property({ type: Object, consumes: true }) accessor jobs
   @property({ type: Boolean }) accessor savingPreference = false
   @property({ type: Object }) accessor control: any
-  @property({ type: Array }) accessor todayPlanning: any[] = []
+  @property({ type: Array }) accessor todayPlanning: PlanningEntry[] = []
+  @property({ type: String }) accessor workdayError = ''
+  @property({ type: Boolean }) accessor workdayLoading = false
   @property({ type: Object }) accessor activeSession: (Prestation & { id: string }) | undefined
   @property({ type: Number }) accessor now = Date.now()
   @property({ type: Object }) accessor appSettings: AppSettings = {}
   @property({ type: String }) accessor addressCountryDraft = ''
   @property({ type: Boolean }) accessor savingAppSettings = false
   clockTimer?: ReturnType<typeof setInterval>
+  private dashboardRequest = 0
+  private refreshWorkday = () => { if (!this.user?.roles?.includes('admin')) void this.loadDashboard() }
 
   connectedCallback() {
     super.connectedCallback()
     setTimeout(() => void this.loadDashboard())
+    window.addEventListener('focus', this.refreshWorkday)
+    window.addEventListener('online', this.refreshWorkday)
     this.clockTimer = setInterval(() => {
       this.now = Date.now()
     }, 60_000)
   }
   disconnectedCallback() {
     if (this.clockTimer) clearInterval(this.clockTimer)
+    this.dashboardRequest++
+    window.removeEventListener('focus', this.refreshWorkday)
+    window.removeEventListener('online', this.refreshWorkday)
     super.disconnectedCallback()
   }
 
   async loadDashboard() {
+    if (!this.isConnected || !this.user?.id) return
+    const request = ++this.dashboardRequest
+    const userId = this.user.id
+    const current = () => this.isConnected && this.dashboardRequest === request && this.user?.id === userId
+    const admin = this.user.roles?.includes('admin')
     try {
-      const timelinePromise = this.user?.currentJob ? api.getMyTimeline(90) : Promise.resolve([])
-      if (this.user?.roles?.includes('admin')) {
+      const timelinePromise = this.user?.currentJob ? api.getMyTimeline(90).catch(() => []) : Promise.resolve([])
+      if (admin) {
         const [control, timeline, settings] = await Promise.all([
           api.getControlCenter(),
           timelinePromise,
           api.getAppSettings()
         ])
+        if (!current()) return
         this.control = control
         this.appSettings = settings
         this.addressCountryDraft = settings.addressCountry || ''
         setCachedAppSettings(settings)
         this.setActiveSession(timeline)
-      } else if (this.user?.id) {
+      } else {
+        this.workdayLoading = true
+        this.workdayError = ''
+        void timelinePromise.then((timeline) => { if (current()) this.setActiveSession(timeline) })
         const start = new Date()
-        start.setHours(0, 0, 0, 0)
-        const end = new Date(start.getTime() + 2 * 86_400_000)
-        const [planning, timeline] = await Promise.all([
-          api.getPlanning(start.toISOString(), end.toISOString()),
-          timelinePromise
-        ])
-        this.todayPlanning = planning
-          .filter((item) => item.userIds.includes(this.user.id))
-          .sort((a, b) => Date.parse(a.start) - Date.parse(b.start))
-        this.setActiveSession(timeline)
+        const end = new Date(start.getTime() + 7 * 86_400_000)
+        const planning = await api.getPlanning(start.toISOString(), end.toISOString())
+        if (current()) this.todayPlanning = planning.filter((item) => item.userIds.includes(userId))
       }
     } catch (error) {
+      if (current() && !admin) this.workdayError = 'Je planning kon niet vernieuwd worden.'
       console.warn('Dashboard laden mislukt', error)
+    } finally {
+      if (current()) this.workdayLoading = false
     }
   }
 
@@ -586,6 +602,19 @@ export class HomeView extends LiteElement {
       .review .alert:hover { transform:none; background:var(--app-panel); }
       .review .alert-icon { width:28px; height:28px; border-radius:7px; }
       .review-empty { padding:10px 0; font-size:.84rem; }
+      .workday-main .work-copy { min-width:0; }
+      .workday-info { display:grid; gap:9px; min-width:0; }
+      .workday-links { display:flex; flex-wrap:wrap; gap:7px; }
+      .workday-links a { flex:1 1 auto; min-height:42px; justify-content:center; text-decoration:none; }
+      .workday-note,.workday-materials,.workday-error { margin:0; padding:10px 12px; border:1px solid var(--app-border); border-radius:var(--app-radius-control); background:var(--app-panel); }
+      .workday-note { display:grid; gap:4px; font-size:.85rem; overflow-wrap:anywhere; }
+      .workday-note span { white-space:pre-wrap; }
+      .workday-materials summary { cursor:pointer; font-weight:650; }
+      .workday-materials ul { margin:7px 0 0; padding:0; list-style:none; }
+      .workday-materials li { display:flex; align-items:baseline; justify-content:space-between; gap:8px; padding:7px 0; border-top:1px solid var(--app-border); font-size:.82rem; }
+      .workday-materials li span { overflow-wrap:anywhere; }
+      .workday-materials li strong { flex:none; }
+      .workday-error button { margin-left:6px; }
       @media (max-width: 580px) {
         .dashboard-top { grid-template-columns:minmax(0,1fr); gap:12px; }
         .shortcut-panel { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:4px; }
@@ -662,6 +691,60 @@ export class HomeView extends LiteElement {
     }
   }
 
+  renderWorkday() {
+    const activeId = this.user?.currentJob
+    const { focus, next } = workdayPlan(this.todayPlanning, this.jobs || {}, this.user?.id || '', this.now, activeId)
+    const jobId = activeId || focus?.jobId
+    const job = jobId ? this.jobs?.[jobId] : undefined
+    const jobLink = jobId ? `#!/job?selected=${encodeURIComponent(jobId)}` : undefined
+    const address = job?.place?.formattedAddress?.trim()
+    const coords = job?.place?.location
+    const destination = coords && Number.isFinite(coords.latitude) && Number.isFinite(coords.longitude)
+      ? `${coords.latitude},${coords.longitude}` : address
+    const route = destination ? `https://www.google.com/maps/dir/?${new URLSearchParams({ api: '1', destination })}` : undefined
+    const jobNote = job?.notes?.at(-1)?.text?.trim()
+    const plannedNote = focus?.notes?.trim()
+    const materials = materialPlacementRows(job?.materials).remaining
+    const startLink = activeId ? '#!/checkout' : jobId ? `#!/checkin?job=${encodeURIComponent(jobId)}` : '#!/checkin'
+    const day = new Intl.DateTimeFormat('nl-BE', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Europe/Brussels' })
+    const clock = new Intl.DateTimeFormat('nl-BE', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Brussels' })
+    const describe = (entry: PlanningEntry) => `${day.format(new Date(entry.start))} · ${clock.format(new Date(entry.start))}–${clock.format(new Date(entry.end))}`
+    return html`
+      <section class="hero">
+        <span class="eyebrow dashboard-date">${day.format(this.now)}</span>
+        <h1>Mijn werkdag</h1>
+      </section>
+      <section class="work-card workday-main" aria-labelledby="workday-job">
+        <div class="work-copy">
+          <span class="status">${activeId ? 'Aan het werk' : focus ? 'Geplande werf' : 'Geen geplande werf'}</span>
+          <h2 id="workday-job">${job?.name || (activeId ? 'Actieve werkregistratie' : 'Kies een job')}</h2>
+          ${address ? html`<p class="muted">${address}</p>` : ''}
+          <p class="muted">${activeId ? this.activeSessionLabel()
+            : focus ? describe(focus) : this.workdayLoading ? 'Planning laden…' : 'Je kunt ook zonder planning werk starten.'}</p>
+        </div>
+        <a class="primary" href=${startLink}><custom-icon icon=${activeId ? 'stop_circle' : 'play_arrow'}></custom-icon>
+          ${activeId ? 'Werk stoppen' : 'Werk starten'}</a>
+      </section>
+      ${this.workdayError ? html`<p class="workday-error" role="status">${this.workdayError}
+        <button type="button" class="secondary" @click=${() => void this.loadDashboard()}>Opnieuw proberen</button></p>` : ''}
+      ${jobLink && job ? html`<section class="workday-info" aria-label="Werfinformatie">
+        <div class="workday-links">
+          ${route ? html`<a class="secondary" href=${route} target="_blank" rel="noopener noreferrer"><custom-icon icon="near_me"></custom-icon>Route</a>` : ''}
+          <a class="secondary" href=${jobLink + '&tab=notes'}><custom-icon icon="notes"></custom-icon>Werfnotities</a>
+          <a class="secondary" href=${jobLink + '&tab=materials'}><custom-icon icon="inventory2"></custom-icon>Materialen</a>
+        </div>
+        ${plannedNote ? html`<p class="workday-note"><strong>Planning</strong><span>${plannedNote}</span></p>` : ''}
+        ${jobNote && jobNote !== plannedNote ? html`<p class="workday-note"><strong>Laatste werfnotitie</strong><span>${jobNote}</span></p>` : ''}
+        <details class="workday-materials"><summary>Materiaal meenemen · ${materials.length} ${materials.length === 1 ? 'regel' : 'regels'}</summary>
+          ${materials.length ? html`<ul>${materials.map(({ material }) => html`<li><span>${material.name}</span><strong>${material.quantity} ${material.unit || 'st.'}</strong></li>`)}</ul>`
+            : html`<p class="muted">Niets op de meeneemlijst.</p>`}
+        </details>
+      </section>` : ''}
+      ${next ? html`<a class="planning-card" href="#!/planning"><div><strong>Hierna · ${this.jobs[next.jobId]?.name || 'Werf'}</strong>
+        <span>${describe(next)}</span></div><custom-icon icon="chevron_right"></custom-icon></a>` : ''}
+    `
+  }
+
   render() {
     const tracking = Boolean(this.user?.preferences?.continuousTimelineLocation)
     if (this.user?.roles?.includes('admin')) return this.renderAdminDashboard()
@@ -695,105 +778,19 @@ export class HomeView extends LiteElement {
       </section>`
 
     return html`
-      <section class="hero">
-        <span class="eyebrow dashboard-date">Vandaag · ${new Intl.DateTimeFormat('nl-BE', { weekday:'long', day:'numeric', month:'long' }).format(new Date())}</span>
-        <h1>${this.greeting} ${this.user?.name?.split(' ')[0] || ''}</h1>
-        <p class="muted">Je werkregistratie en planning op één plek.</p>
-      </section>
+      ${this.renderWorkday()}
 
-      <section class="work-card">
-        <div class="work-copy">
-          <span class="status">${this.currentJob ? 'Aan het werk' : 'Klaar om te starten'}</span>
-          <h2>${this.currentJob?.name || 'Op welke job werk je?'}</h2>
-          <p class="muted">
-            ${this.currentJob
-              ? `${this.currentJob.place?.formattedAddress ? `${this.currentJob.place.formattedAddress} · ` : ''}${this.activeSessionLabel()}`
-              : 'Kies hieronder een job en bevestig je starttijd.'}
-          </p>
-        </div>
-        <a
-          class="primary"
-          href=${this.currentJob ? '#!/checkout' : '#!/checkin'}>
-          <custom-icon icon=${this.currentJob ? 'stop_circle' : 'play_arrow'}></custom-icon>
-          ${this.currentJob ? 'Werk stoppen' : 'Werk starten'}
-        </a>
-      </section>
-
-      ${this.todayPlanning[0]
-        ? html`<div class="section-heading">
-              <h2>Eerstvolgende planning</h2>
-              <a
-                class="muted"
-                href="#!/planning"
-                >Volledige planning</a
-              >
-            </div>
-            <a
-              class="planning-card"
-              href="#!/planning"
-              ><div>
-                <strong>${this.jobs?.[this.todayPlanning[0].jobId]?.name || 'Geplande job'}</strong
-                ><span
-                  >${new Date(this.todayPlanning[0].start).toLocaleString('nl-BE', {
-                    weekday: 'short',
-                    hour: '2-digit',
-                    minute: '2-digit'
-                  })}–${new Date(this.todayPlanning[0].end).toLocaleTimeString('nl-BE', {
-                    hour: '2-digit',
-                    minute: '2-digit'
-                  })}</span
-                >
-              </div>
-              <custom-icon icon="chevron_right"></custom-icon
-            ></a>`
-        : ''}
-
-      <div class="quick-actions">
-        <a
-          class="quick-action"
-          href="#!/planning"
-          ><custom-icon icon="calendar_month"></custom-icon>Planning</a
-        ><a
-          class="quick-action"
-          href="#!/timeline"
-          ><custom-icon icon="timeline"></custom-icon>Tijdlijn</a
-        >${this.currentJob
-          ? html`<a
-                class="quick-action"
-                href=${`#!/job?selected=${this.user.currentJob}`}
-                ><custom-icon icon="inventory2"></custom-icon>Jobdetails</a
-              ><a
-                class="quick-action"
-                href=${`#!/job?selected=${this.user.currentJob}&tab=materials`}
-                ><custom-icon icon="add_shopping_cart"></custom-icon>Materiaal</a
-              >`
-          : ''}
+      <div class="quick-actions" aria-label="Meer werkopties">
+        <a class="quick-action" href="#!/planning"><custom-icon icon="calendar_month"></custom-icon>Mijn planning</a>
+        <a class="quick-action" href="#!/timeline"><custom-icon icon="timeline"></custom-icon>Tijdlijn</a>
       </div>
-
-      ${!this.currentJob
-        ? html`
-            <div class="section-heading">
-              <h2>Snel starten</h2>
-              <a
-                class="muted"
-                href="#!/jobs"
-                >Alle jobs</a
-              >
-            </div>
-            <div class="jobs">
-              ${this.availableJobs.map(
-                ([id, job]) => html`
-                  <a
-                    class="job"
-                    href=${`#!/checkin?job=${encodeURIComponent(id)}`}>
-                    <custom-icon icon="work"></custom-icon>
-                    <span>${job.name}</span>
-                  </a>
-                `
-              )}
-            </div>
-          `
-        : ''}
+      ${!this.user?.currentJob ? html`<details class="dashboard-settings">
+        <summary>Andere job starten</summary>
+        <div class="jobs">${this.availableJobs.map(([id, job]) => html`
+          <a class="job" href=${`#!/checkin?job=${encodeURIComponent(id)}`}><custom-icon icon="work"></custom-icon><span>${job.name}</span></a>
+        `)}</div>
+        <a class="muted" href="#!/jobs">Alle jobs</a>
+      </details>` : ''}
 
       <details class="dashboard-settings">
         <summary>Meldingen en locatievoorkeuren</summary>

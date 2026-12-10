@@ -181,7 +181,7 @@ export class AppShell extends LiteElement {
     }
 
     if (!this.userSignedIn) return
-    if ((path === 'backups' || path === 'reports') && !this.user?.roles?.includes('admin')) {
+    if (['backups', 'reports', 'quotes', 'quote', 'invoices', 'invoice'].includes(path) && !this.user?.roles?.includes('admin')) {
       location.hash = '#!/home'
       return
     }
@@ -248,7 +248,7 @@ export class AppShell extends LiteElement {
       if (!this.companies) promises.push(load('companies'))
     }
     if (path === 'planning') {
-      if (!this.jobs) promises.push(load('jobs'))
+      promises.push(load('jobs'))
       promises.push(load('users'))
     }
 
@@ -312,6 +312,16 @@ export class AppShell extends LiteElement {
       this.syncPending = getPendingWorkState().pending
       window.addEventListener('keepit-sync-status', (event: Event) => {
         this.syncPending = (event as CustomEvent).detail?.pending || 0
+      })
+      window.addEventListener('keepit-work-queue-edited', () => {
+        const account = this.user?.id
+        if (!account) return
+        void api.getUser(account).then((user) => {
+          if (this.user?.id !== account) return
+          const pending = getPendingWorkState(user.currentJob, user.currentPrestationId)
+          this.user = { ...this.user, currentJob: pending.currentJob, currentPrestationId: pending.currentPrestationId }
+          pubsub.publishVerbose('user', this.user)
+        }).catch(() => undefined)
       })
       window.addEventListener('keepit-checkin-synced', (event: Event) => {
         const { requestId, prestationId, closed } = (event as CustomEvent).detail

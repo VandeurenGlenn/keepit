@@ -9,11 +9,13 @@ import { normalizeInvoiceMaterials } from '../helpers/invoice-materials.js'
 import { allocateMaterialDiscount, materialDiscountContext, materialSubtotal } from '../../helpers/material-discount.js'
 import { databasePath } from '../helpers/paths.js'
 import { invoiceAttachmentPath } from '../helpers/invoice-attachment.js'
+import { requireAdmin } from '../helpers/admin-access.js'
 import { canSetInvoiceHourlyRate, invoiceDuration, invoiceLaborAmount, normalizeHourlyRate } from '../../helpers/invoice-labor.js'
 
 const router = new Router({
   prefix: '/api/invoice'
 })
+router.use(requireAdmin)
 
 router.get('/:uuid/attachment/:index', async (ctx) => {
   const index = Number(ctx.params.index)
@@ -57,7 +59,10 @@ router.get('/:uuid', async (ctx) => {
     ctx.body = { error: 'Factuur niet gevonden.' }
     return
   }
-  ctx.body = invoice
+  ctx.body = invoice.status === 'draft' ? {
+    ...invoice,
+    editMaterialDiscount: materialDiscountContext(invoice.jobMaterialDiscountPercent, otherJobInvoices(invoices, invoice.job, uuid))
+  } : invoice
   ctx.status = 200
   ctx.set('Content-Type', 'application/json')
 })
@@ -82,13 +87,34 @@ router.patch('/:uuid', async (ctx) => {
     notes?: string
     materials?: unknown
     hourlyRate?: unknown
+    status?: unknown
+    expectedUpdatedAt?: string
+  }
+  const current = invoices[uuid]
+  if (payload.expectedUpdatedAt !== undefined && payload.expectedUpdatedAt !== current.updatedAt) {
+    ctx.status = 409
+    ctx.body = { error: 'De factuur is intussen gewijzigd. Vernieuw de pagina voor je verdergaat.' }
+    return
+  }
+  if (current.status === 'finalized') {
+    if (payload.status === 'finalized' && Object.keys(payload).every((key) => key === 'status' || key === 'expectedUpdatedAt')) {
+      ctx.body = { content: current, uuid }
+      return
+    }
+    ctx.status = 409
+    ctx.body = { error: 'Deze factuur is definitief. Pas het bewaarde document niet rechtstreeks aan.' }
+    return
+  }
+  if (payload.status !== undefined && (payload.status !== 'finalized' || current.status !== 'draft')) {
+    ctx.status = 409
+    ctx.body = { error: 'Alleen een conceptfactuur kan definitief worden gemaakt.' }
+    return
   }
 
   const nextName = typeof payload.name === 'string' && payload.name.trim() ? payload.name.trim() : invoices[uuid].name
   const nextDescription =
     typeof payload.description === 'string' ? payload.description : invoices[uuid].description || ''
   const nextNotes = typeof payload.notes === 'string' ? payload.notes : invoices[uuid].notes || ''
-  const current = invoices[uuid]
   const hourlyRate = normalizeHourlyRate(payload.hourlyRate)
   if (payload.hourlyRate !== undefined) {
     if (hourlyRate === undefined) {
@@ -105,6 +131,11 @@ router.patch('/:uuid', async (ctx) => {
   let nextMaterials = current.materials || []
   let jobMaterialDiscountAmount = current.jobMaterialDiscountAmount
   if (payload.materials !== undefined) {
+    if (current.status !== 'draft') {
+      ctx.status = 409
+      ctx.body = { error: 'Materiaalregels kunnen alleen op een conceptfactuur worden gewijzigd.' }
+      return
+    }
     if (!Array.isArray(payload.materials)) {
       ctx.status = 400
       ctx.body = { error: 'Geef een geldige materiaallijst op.' }
@@ -144,16 +175,20 @@ router.patch('/:uuid', async (ctx) => {
     notes: nextNotes,
     materials: nextMaterials,
     jobMaterialDiscountAmount,
+    ...(payload.status === 'finalized' && { status: 'finalized' as const }),
     ...(hourlyRate !== undefined && {
       hourlyRate,
       laborAmount: invoiceLaborAmount(invoiceDuration(current.hours), hourlyRate)
     }),
-    updatedAt: new Date().toISOString()
+    updatedAt: new Date(Math.max(Date.now(), (Date.parse(current.updatedAt) || 0) + 1)).toISOString()
   }
 
   await invoicesStore.put(invoices)
 
-  ctx.body = { content: invoices[uuid], uuid }
+  ctx.body = { content: invoices[uuid].status === 'draft' ? {
+    ...invoices[uuid],
+    editMaterialDiscount: materialDiscountContext(invoices[uuid].jobMaterialDiscountPercent, otherJobInvoices(invoices, invoices[uuid].job, uuid))
+  } : invoices[uuid], uuid }
   ctx.status = 200
   ctx.set('Content-Type', 'application/json')
 })
