@@ -13,7 +13,7 @@ const browser = process.env.KEEPIT_TEST_CHROME || (process.platform === 'darwin'
   ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'chromium')
 await access(new URL('shell.js', web))
 const builtIndex = await readFile(new URL('index.html', web), 'utf8')
-const installMetadata = builtIndex.match(/<(?:meta\s+name="viewport"|link\s+rel="(?:manifest|apple-touch-icon)")[^>]*>/g)?.join('') || ''
+const installMetadata = builtIndex.match(/<(?:meta\s+name="viewport"|link\s+rel="(?:manifest|apple-touch-icon|icon)")[^>]*>/g)?.join('') || ''
 const profile = await mkdtemp(join(tmpdir(), 'keepit-browser-'))
 const posts = []
 const now = new Date().toISOString()
@@ -46,6 +46,9 @@ const server = createServer(async (req, res) => {
     if (/^\/assets\/keepit\.(?:webmanifest)$/.test(path) || /^\/assets\/keepit-icon-(180|192|512)\.png$/.test(path)) {
       return res.writeHead(200, { 'Content-Type': path.endsWith('.png') ? 'image/png' : 'application/manifest+json' })
         .end(await readFile(new URL(path.slice(1), web)))
+    }
+    if (path === '/assets/keepit-icon.svg') {
+      return res.writeHead(200, { 'Content-Type': 'image/svg+xml' }).end(await readFile(new URL(path.slice(1), web)))
     }
     if (path === '/api/planning') {
       if (req.method === 'GET') {
@@ -172,6 +175,7 @@ try {
     }
     for (const size of [192, 512]) await imageSize(manifest.icons.find(icon => icon.sizes === `${size}x${size}`).src, size)
     await imageSize(document.querySelector('link[rel="apple-touch-icon"]').href, 180)
+    await imageSize(document.querySelector('link[rel="icon"]').href, 512)
     const viewport = document.querySelector('meta[name="viewport"]').content
     check(viewport.includes('user-scalable=no') && viewport.includes('maximum-scale=1.0'), 'Mobiele zoom staat niet uit in de productie-HTML')
     const select = (el, value) => { el.value = value; el.dispatchEvent(new Event('change', { bubbles: true })) }
@@ -295,6 +299,10 @@ try {
     check(aboveNav(products), 'Het productraster loopt onder de navigatiebalk')
     products.scrollTop = products.scrollHeight
     check(products.scrollTop > 0, 'De producten moeten tot het einde kunnen scrollen')
+    shell.userSignedIn = false
+    const logo = await until(() => shell.shadowRoot.querySelector('.signed-out-logo'), 'Keepit-logo ontbreekt op het aanmeldscherm')
+    await logo.decode()
+    check(logo.getAttribute('src') === '/assets/keepit-icon.svg' && logo.getBoundingClientRect().width <= 56, 'Het logo op mobiel moet zichtbaar en compact zijn')
     shell.remove()
 
     history.replaceState(null, '', '#!/invoice?selected=inv')

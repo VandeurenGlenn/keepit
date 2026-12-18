@@ -159,19 +159,28 @@ button:disabled,
 .signed-out-brand {
   display: flex;
   align-items: center;
-  gap: 18px;
+  gap: 12px;
   min-width: 0;
 }
 
 .signed-out-logo {
-  width: 160px;
-  max-width: 42vw;
+  width:56px;
+  height:56px;
+  flex:none;
+  border-radius:14px;
 }
 
 .signed-out-brand-copy {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 3px;
+}
+
+.signed-out-wordmark {
+  font-size:1.55rem;
+  font-weight:750;
+  line-height:1;
+  letter-spacing:-.05em;
 }
 
 .signed-out-subkicker {
@@ -756,7 +765,6 @@ flex-container {
   }
 
   .signed-out-brand-row,
-  .signed-out-brand,
   .signed-out-hero-copy,
   .signed-out-signin {
     display: flex;

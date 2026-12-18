@@ -106,7 +106,7 @@ export class TimelineTracker {
         if (!allowed()) return
         if (registration?.active) {
           await registration.showNotification(title, {
-            body: message, icon: '/assets/dimac.svg', badge: '/assets/dimac.svg', tag, data: { url: target }
+            body: message, icon: '/assets/keepit-icon-192.png', tag, data: { url: target }
           })
           return
         }

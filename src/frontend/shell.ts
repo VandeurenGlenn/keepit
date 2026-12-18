@@ -644,7 +644,7 @@ export class AppShell extends LiteElement {
     const target = notificationTarget(notification.url)
     if (!target || !('Notification' in window) || Notification.permission !== 'granted') return
     const options: NotificationOptions = {
-      body: notification.message, icon: '/assets/dimac.svg', badge: '/assets/dimac.svg',
+      body: notification.message, icon: '/assets/keepit-icon-192.png',
       tag: notification.id, data: { url: target, notificationId: notification.id, userId: notification.userId }
     }
     try {
@@ -854,12 +854,13 @@ export class AppShell extends LiteElement {
               <div class="signed-out-brand">
                 <img
                   class="signed-out-logo"
-                  loading="lazy"
-                  src=${this.darkMode ? '/assets/dimac-dark.svg' : '/assets/dimac.svg'}
-                  alt="Dimac" />
+                  src="/assets/keepit-icon.svg"
+                  width="56"
+                  height="56"
+                  alt="" />
                 <div class="signed-out-brand-copy">
-                  <span class="signed-out-kicker">Keepit Access</span>
-                  <span class="signed-out-subkicker">Projecten, media en planning in een centrale workspace</span>
+                  <span class="signed-out-wordmark">Keepit</span>
+                  <span class="signed-out-subkicker">Planning, werkuren en materialen</span>
                 </div>
               </div>
 
@@ -867,7 +868,7 @@ export class AppShell extends LiteElement {
             </div>
 
             <div class="signed-out-hero-copy">
-              <h1>Keepit Workspace</h1>
+              <h1>Meld je aan</h1>
               <p>Meld je aan met Google om verder te werken.</p>
             </div>
 
