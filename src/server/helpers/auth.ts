@@ -5,6 +5,7 @@ import { sessionSecret } from './session-secret.js'
 const verifiedTokens = new Map()
 
 const client = new OAuth2Client()
+export const googleClientId = '108028336132-s1j25jmsu1d222ovrabdk2kcbvkie474.apps.googleusercontent.com'
 const sessionSecretKey = new TextEncoder().encode(sessionSecret)
 
 const getUnixTime = () => Math.floor(Date.now() / 1000)
@@ -35,7 +36,7 @@ export const verifyToken = async (token) => {
   try {
     const ticket = await client.verifyIdToken({
       idToken: token,
-      audience: '108028336132-s1j25jmsu1d222ovrabdk2kcbvkie474.apps.googleusercontent.com'
+      audience: googleClientId
     })
     const payload = ticket.getPayload()
     const userid = payload['sub']
