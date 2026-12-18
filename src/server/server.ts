@@ -41,14 +41,30 @@ import { handleWebSocketConnection } from './helpers/websocket.js'
 import { readDescoCatalog } from './helpers/desco.js'
 import { readAlelekCatalog } from './helpers/alelek.js'
 import { warmShopSearchIndex } from './helpers/shop-search-index.js'
-import { databaseRoot } from './helpers/paths.js'
+import { databasePath, databaseRoot } from './helpers/paths.js'
 import { restoreGuard } from './helpers/restore-guard.js'
+import { config } from './helpers/config.js'
+import { users as registeredUsers } from './database/database.js'
+import { googleClientId, verifyToken } from './helpers/auth.js'
+import { parseCadleOidcConfig } from './helpers/cadle-oidc-config.js'
 
 const api = new Koa()
 // Resolve public files from the emitted server bundle, never from process.cwd().
 // Services such as systemd commonly start Node from / or another working directory.
 const applicationRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const publicRoot = resolve(applicationRoot, 'www')
+
+// Route OIDC before Keepit's permissive API CORS and body parser.
+const cadleOidc = parseCadleOidcConfig(config.oidc)
+if (cadleOidc) {
+  const { createCadleOidc } = await import('./helpers/cadle-oidc.js')
+  api.use(await createCadleOidc(cadleOidc, {
+    directory: databasePath('oidc'),
+    googleClientId,
+    verifyCredential: verifyToken,
+    isActiveAccount: id => Object.hasOwn(registeredUsers, id) && registeredUsers[id].invited !== true
+  }))
+}
 
 api.use(
   cors({

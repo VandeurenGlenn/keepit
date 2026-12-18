@@ -399,3 +399,42 @@ De veel kleinere adapter-snapshot bewaart uitsluitend de officiële fabrikantpag
 - `npm run adapters:zip`
 - `npm run adapters:unzip` herstelt de nieuwste `adapter-snapshot-*.zip`
 - `npm run adapters:unzip -- catalog-snapshots/adapter-snapshot-2026-08-29_12-00-00-000.zip` herstelt een specifiek bestand
+
+### Cadle web aanmelden via Keepit
+
+Dit is een optionele koppeling per Keepit-installatie. Laat `oidc` weg (of
+laat beide URL’s leeg) om de provider uit te laten.
+
+Vul op de Keepit-server in `server.config.json`:
+
+```json
+{
+  "oidc": {
+    "keepitUrl": "https://keepit.bedrijf.example",
+    "cadleUrl": "https://cadle.bedrijf.example"
+  }
+}
+```
+
+Herstart Keepit met Node.js 24 LTS achter HTTPS. De gebruikelijke nginx-config stuurt de publieke
+host en `X-Forwarded-Proto` door vanaf loopback; stel Node niet rechtstreeks
+bloot. De Keepit-origin moet ook toegestaan zijn voor Keepits Google-login.
+Houd de map `oidc` in de Keepit-datafolder privé en bewaar de signing keys voor
+een serververhuis. De provider maakt de keys automatisch aan.
+
+Cadle web moet als publieke OpenID Connect-client worden aangesloten:
+
+- Issuer: de ingestelde Keepit-origin, met discovery op
+  `/.well-known/openid-configuration`.
+- Client-ID: `cadle-web`, zonder client secret. Gebruik Authorization Code met
+  PKCE S256 en valideer `state`, `nonce`, issuer en audience.
+- Redirect-URL: exact `<cadleUrl>/auth/keepit/callback` (ook bij hosting onder
+  een subpad). Scope: `openid`. Koppel accounts op `iss` én `sub`.
+- Cadle bepaalt zijn eigen sessie en rechten. Er is geen refresh-token, geen
+  Keepit-API-toegang en geen profiel- of bedrijfsdata in het ID-token.
+- Start dit alleen na **Aanmelden met Keepit**. Lokale projecten en openen
+  zonder account blijven een aparte Cadle-flow. De Cadle-client valt buiten
+  deze serverinstallatie; de serverconfig alleen voegt geen knop toe in Cadle.
+
+Lokale protocoltest met gesimuleerde Google-aanmelding:
+`node scripts/test-cadle-oidc.mjs`.
