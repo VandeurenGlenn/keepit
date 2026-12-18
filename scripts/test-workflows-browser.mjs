@@ -18,6 +18,7 @@ const profile = await mkdtemp(join(tmpdir(), 'keepit-browser-'))
 const posts = []
 let workerRevision = 1
 let workspaceSettings = { addressCountry: 'BE' }
+let reverseRequests = 0
 const now = new Date().toISOString()
 let job = { name: 'Testwerf', createdAt: now, updatedAt: now, place: { formattedAddress: 'Teststraat 1' },
   notes: [{ text: 'Sleutel ligt klaar' }], materials: [{ name: 'Kabel', quantity: 10, unit: 'stuk' }] }
@@ -77,6 +78,12 @@ const server = createServer(async (req, res) => {
       return json(200, workspaceSettings)
     }
     if (path === '/api/users/me/preferences') return json(200, await body())
+    if (path === '/api/places/reverse') {
+      const { latitude, longitude } = await body()
+      if (++reverseRequests === 1) return json(502, { error: 'Geen adres beschikbaar' })
+      return json(200, { content: { id: 'geo', displayName: 'Teststraat 1',
+        formattedAddress: 'Teststraat 1, 3290 Diest, België', location: { latitude, longitude } } })
+    }
     if (path === '/api/jobs') return json(200, { job, closed: { name: 'Oude job' } })
     if (path === '/api/shop/products') {
       const offset = Number(searchParams.get('offset')) || 0
@@ -265,6 +272,42 @@ try {
     check(warning.textContent === 'Oude factuur' && dossier.shadowRoot.querySelector('.billing-metrics').textContent.includes('Geregistreerd'),
       'Facturatiecheck toont de verwachte totalen en waarschuwingen niet')
     dossier.remove()
+
+    const addressField = attach('data-input', { type: 'place', currentLocation: true })
+    const originalGoogle = window.google
+    const locationLookup = navigator.geolocation.getCurrentPosition
+    navigator.geolocation.getCurrentPosition = resolve => resolve({ coords: { latitude: 50.98, longitude: 5.05, accuracy: 18 }, timestamp: Date.now() })
+    window.google = { maps: { importLibrary: async () => ({
+      AutocompleteSessionToken: class {},
+      AutocompleteSuggestion: { fetchAutocompleteSuggestions: async () => ({ suggestions: [{ placePrediction: {
+        mainText: 'Mechelsesteenweg 147', secondaryText: '1933 Zaventem, Vlaams-Brabant, België',
+        toPlace: () => ({ fetchFields: async () => ({ place: { id: 'suggestion', displayName: 'Mechelsesteenweg 147',
+          formattedAddress: 'Mechelsesteenweg 147, 1933 Zaventem, België' } }) })
+      } }] }) }
+    }) } }
+    const addressRoot = addressField.shadowRoot
+    const inputAddress = (element, value) => { element.value = value; element.dispatchEvent(new Event('input')) }
+    inputAddress(addressRoot.querySelector('.address-input'), 'Mechelsesteenweg 147')
+    const suggestion = await until(() => addressRoot.querySelector('.address-result'), 'Adresvoorstellen ontbreken')
+    check(suggestion.textContent.includes('Vlaams-Brabant') && getComputedStyle(suggestion).overflow !== 'hidden',
+      'Straat en gemeente moeten leesbaar zijn in het voorstel')
+    suggestion.click()
+    await until(() => addressField.place?.id === 'suggestion', 'Adresvoorstel wordt niet geselecteerd')
+    addressRoot.querySelector('.current-location').click()
+    const textAddress = await until(() => addressRoot.querySelector('.manual-address input'), 'Gps zonder adres biedt geen handmatige invulling')
+    inputAddress(textAddress, 'Teststraat 1, 3290 Diest')
+    const useGps = await until(() => {
+      const button = addressRoot.querySelector('.manual-address button')
+      return button && !button.disabled && button
+    }, 'Handmatig gps-adres kan niet bevestigd worden')
+    useGps.click()
+    await until(() => addressField.place?.id.startsWith('gps:'), 'Gps-coördinaten worden niet behouden')
+    check(addressField.place.location.latitude === 50.98, 'Gps-coördinaten ontbreken bij het handmatige adres')
+    addressRoot.querySelector('.current-location').click()
+    await until(() => addressField.place?.id === 'geo', 'Huidige locatie selecteert het bevestigde adres niet')
+    navigator.geolocation.getCurrentPosition = locationLookup
+    window.google = originalGoogle
+    addressField.remove()
 
     // Let the real app initialize the local queue for an account on the fixture server.
     const key = 'keepit.offlineActions.test-worker'

@@ -1,14 +1,9 @@
-import { html, css, LiteElement, property, query } from '@vandeurenglenn/lite'
-import '@vandeurenglenn/lite-elements/dropdown.js'
-import { CustomDropdown } from '@vandeurenglenn/lite-elements/dropdown.js'
+import { html, css, LiteElement, property } from '@vandeurenglenn/lite'
 
 import '@vandeurenglenn/lite-elements/icon.js'
-import '@vandeurenglenn/lite-elements/list-item.js'
-import { CustomSelector } from '@vandeurenglenn/lite-elements/selector'
-import '@vandeurenglenn/lite-elements/selector.js'
 import '@material/web/textfield/outlined-text-field.js'
-import type { Place } from '../../types/index.js'
-import { api, ApiError } from '../api/client.js'
+import type { Place, WorkLocation } from '../../types/index.js'
+import { api } from '../api/client.js'
 import { getPlaceSearchSettings } from '../helpers/place-settings.js'
 import { LatestOperation } from '../helpers/latest-operation.js'
 
@@ -31,6 +26,8 @@ export class DataInput extends LiteElement {
   @property({ type: Boolean }) accessor locating = false
 
   @property({ type: String }) accessor placeMessage = ''
+  @property({ type: String }) accessor manualAddress = ''
+  @property({ type: Object }) accessor gpsFallback: WorkLocation | undefined
 
   timeout?: ReturnType<typeof setTimeout>
   suggestions: any[] = []
@@ -45,9 +42,6 @@ export class DataInput extends LiteElement {
     this.renderSuggestions([])
     super.disconnectedCallback()
   }
-
-  @query('custom-dropdown') accessor dropdown: CustomDropdown
-  @query('custom-selector') accessor selector: CustomSelector
 
   static styles = [
     css`
@@ -64,70 +58,18 @@ export class DataInput extends LiteElement {
         width: 100%;
       }
 
-      li {
-        appearance: none;
-        display: flex;
-        flex-direction: row;
-        align-items: flex-start;
-        gap: 12px;
-        padding: 14px 16px;
-        box-sizing: border-box;
-        border: 1px solid color-mix(in srgb, var(--app-border) 80%, transparent 20%);
-        border-radius: 18px;
-        background: linear-gradient(
-          180deg,
-          color-mix(in srgb, var(--app-panel-strong) 94%, white 6%),
-          var(--app-panel-strong)
-        );
-        box-shadow: var(--app-shadow-soft);
-        cursor: pointer;
-        transition:
-          transform 0.18s ease,
-          border-color 0.18s ease,
-          box-shadow 0.18s ease;
-      }
-
-      li:hover {
-        transform: translateY(-1px);
-        border-color: color-mix(in srgb, var(--app-accent) 38%, var(--app-border) 62%);
-        box-shadow: var(--app-shadow-strong);
-      }
-
-      li * {
-        pointer-events: none;
-      }
-
-      li .body {
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
-      }
-
-      li .title {
-        font-weight: 700;
-        color: var(--md-sys-color-on-surface);
-      }
-
-      li .subtitle {
-        color: var(--md-sys-color-on-surface-variant);
-        line-height: 1.45;
-      }
-
-      custom-dropdown {
-        overflow-y: auto;
-        max-height: 300px;
-        border-radius: var(--app-radius-dialog);
-        background: color-mix(in srgb, var(--app-panel) 94%, white 6%);
-        border: 1px solid color-mix(in srgb, var(--app-border) 84%, transparent 16%);
-        box-shadow: var(--app-shadow-strong);
-      }
-
-      custom-selector {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-        padding: 10px;
-      }
+      .address-input,.manual-address input { width:100%; min-width:0; min-height:46px; box-sizing:border-box; border:1px solid var(--app-border);
+        border-radius:var(--app-radius-control); background:var(--app-panel-strong); color:var(--md-sys-color-on-surface); padding:9px 11px; font:inherit; font-size:16px; }
+      .address-results { display:grid; border:1px solid var(--app-border); border-radius:12px; background:var(--md-sys-color-surface); overflow:hidden; }
+      .address-result { display:grid; grid-template-columns:20px minmax(0,1fr); align-items:start; gap:9px; width:100%; min-height:48px;
+        padding:9px 11px; border:0; text-align:left; font:inherit; background:none; color:var(--md-sys-color-on-surface); cursor:pointer; }
+      .address-result + .address-result { border-top:1px solid var(--app-border); }
+      .address-result:hover,.address-result:focus-visible { background:var(--app-accent-soft); outline:2px solid var(--app-accent-label); outline-offset:-2px; }
+      .address-result span { min-width:0; overflow-wrap:anywhere; }
+      .address-result strong,.address-result small { display:block; line-height:1.35; }
+      .address-result small { margin-top:3px; color:var(--md-sys-color-on-surface-variant); font-size:.84rem; }
+      .address-hint { margin:0; color:var(--md-sys-color-on-surface-variant); font-size:.8rem; }
+      .manual-address { display:grid; gap:8px; padding:10px; border:1px solid var(--app-border); border-radius:12px; }
 
       md-outlined-text-field {
         width: 100%;
@@ -208,16 +150,6 @@ export class DataInput extends LiteElement {
         border-color: color-mix(in srgb, var(--md-sys-color-error) 36%, var(--app-border) 64%);
       }
 
-      @media (max-width: 720px) {
-        li {
-          padding: 12px 14px;
-          border-radius: 16px;
-        }
-
-        custom-selector {
-          padding: 8px;
-        }
-      }
     `
   ]
 
@@ -244,7 +176,7 @@ export class DataInput extends LiteElement {
     this.placeMessage = ''
     this.renderSuggestions([])
     const input = value.trim()
-    if (!input) {
+    if (input.length < 3) {
       this.autocompleteSessionToken = undefined
       return
     }
@@ -260,7 +192,8 @@ export class DataInput extends LiteElement {
           sessionToken: this.autocompleteSessionToken,
           ...(preferences.restrictedCountryCode ? { includedRegionCodes: [preferences.restrictedCountryCode] } : {}),
           language: preferences.language,
-          region: preferences.countryCode
+          region: preferences.countryCode,
+          ...(this.gpsFallback ? { locationBias: { center: { lat: this.gpsFallback.latitude, lng: this.gpsFallback.longitude }, radius: 25_000 } } : {})
         }
         const response = await AutocompleteSuggestion.fetchAutocompleteSuggestions(request as any)
         if (signal.aborted) return
@@ -281,35 +214,12 @@ export class DataInput extends LiteElement {
   }
 
   renderSuggestions(suggestions: any[]) {
-    this.suggestions = suggestions
-    const selector = this.selector
-    if (!selector || !this.dropdown) return
-    selector.replaceChildren()
-
-    suggestions.forEach((suggestion, index) => {
-      const placePrediction = suggestion.placePrediction
-      const listItem = document.createElement('li')
-      const icon = document.createElement('custom-icon')
-      icon.setAttribute('icon', 'location_on')
-      const body = document.createElement('div')
-      body.className = 'body'
-      const title = document.createElement('div')
-      title.className = 'title'
-      title.textContent = String(placePrediction.mainText || '')
-      const subtitle = document.createElement('div')
-      subtitle.className = 'subtitle'
-      subtitle.textContent = String(placePrediction.secondaryText || '')
-      body.append(title, subtitle)
-      listItem.append(icon, body)
-      listItem.dataset.index = String(index)
-      selector.appendChild(listItem)
-    })
-
-    this.dropdown.open = suggestions.length > 0
+    this.suggestions = suggestions.slice(0, 5)
+    this.requestRender()
   }
 
-  select = async (event: CustomEvent) => {
-    const prediction = this.suggestions[event.detail]?.placePrediction
+  select = async (index: number) => {
+    const prediction = this.suggestions[index]?.placePrediction
     if (!prediction) return
     const signal = this.placeOperation.begin()
     clearTimeout(this.timeout)
@@ -335,7 +245,9 @@ export class DataInput extends LiteElement {
   private applyPlace(place: Place) {
     if (!place?.id || !place.formattedAddress) throw new Error('Er is geen volledig adres gevonden.')
     this.place = place
-    this.value = place.displayName || place.formattedAddress
+    this.value = place.formattedAddress
+    this.gpsFallback = undefined
+    this.manualAddress = ''
     this.placeMessage = ''
     this.renderSuggestions([])
     this.autocompleteSessionToken = undefined
@@ -356,40 +268,44 @@ export class DataInput extends LiteElement {
     }
 
     this.locating = true
+    this.gpsFallback = undefined
+    this.manualAddress = ''
     this.placeMessage = ''
     const signal = this.placeOperation.begin()
     clearTimeout(this.timeout)
     this.renderSuggestions([])
     try {
       const location = await new Promise<GeolocationPosition>((resolve, reject) => {
-        navigator.geolocation.getCurrentPosition(resolve, reject, {
-          enableHighAccuracy: true,
-          timeout: 12_000,
-          maximumAge: 60_000
-        })
+        const options = { timeout: 8_000, maximumAge: 30_000 }
+        navigator.geolocation.getCurrentPosition(resolve, error => {
+          if (signal.aborted || error.code === 1) reject(error)
+          else navigator.geolocation.getCurrentPosition(resolve, reject, { ...options, enableHighAccuracy: true })
+        }, { ...options, enableHighAccuracy: false })
       })
       if (signal.aborted) return
       const preferences = await getPlaceSearchSettings()
       if (signal.aborted) return
-      const place = await api.reverseGeocode({
+      const locationValue = {
         latitude: location.coords.latitude,
         longitude: location.coords.longitude,
         accuracy: location.coords.accuracy,
         capturedAt: location.timestamp
-      }, { countryCode: preferences.countryCode, language: preferences.language },
+      }
+      this.gpsFallback = locationValue
+      const place = await api.reverseGeocode(locationValue, { countryCode: preferences.countryCode, language: preferences.language },
       AbortSignal.any([signal, AbortSignal.timeout(12_000)]))
       if (!signal.aborted) this.applyPlace(place)
     } catch (error) {
       if (signal.aborted) return
       const geolocationError = error as Partial<GeolocationPositionError> | undefined
-      if (geolocationError?.code === 1) {
+      if (this.gpsFallback) {
+        this.placeMessage = 'Gps-locatie gevonden, maar Keepit kon er geen adres bij ophalen. Geef het adres in om de gps-locatie toch te gebruiken.'
+      } else if (geolocationError?.code === 1) {
         this.placeMessage = 'Locatietoegang is geweigerd. Sta locatie toe in je browser of zoek het adres.'
       } else if (geolocationError?.code === 2) {
         this.placeMessage = 'Je toestel heeft geen locatie gevonden. Probeer opnieuw of zoek het adres handmatig.'
       } else if (geolocationError?.code === 3 || (error instanceof Error && error.name === 'TimeoutError')) {
         this.placeMessage = 'Het ophalen van je huidige adres duurde te lang. Probeer opnieuw of zoek het adres handmatig.'
-      } else if (error instanceof ApiError && error.status >= 500) {
-        this.placeMessage = `Automatisch een adres ophalen lukt momenteel niet (${error.status}). Probeer opnieuw of zoek het adres handmatig.`
       } else {
         this.placeMessage = 'Je huidige adres kon niet worden opgehaald. Probeer opnieuw of zoek het adres handmatig.'
       }
@@ -397,30 +313,53 @@ export class DataInput extends LiteElement {
       if (!signal.aborted) this.locating = false
     }
   }
+
+  saveGpsAddress() {
+    const address = this.manualAddress.trim()
+    const gps = this.gpsFallback
+    if (!gps || address.length < 5) return
+    this.applyPlace({
+      id: `gps:${gps.latitude.toFixed(6)},${gps.longitude.toFixed(6)}`,
+      displayName: address,
+      formattedAddress: address,
+      location: { latitude: gps.latitude, longitude: gps.longitude }
+    })
+  }
   render() {
     const displayLabel = this.displayLabel || ({ name: 'Naam', place: 'Locatie', description: 'Omschrijving', telephone: 'Telefoon', customerId: 'Klant' } as Record<string, string>)[this.label] || this.label
     return html`
       <div class="input">
         ${this.type === 'select'
           ? html`<label class="select-field">${displayLabel}<select .value=${this.value} @change=${(event: Event) => this._change(event)}>${this.options.map((option) => html`<option value=${option.value}>${option.label}</option>`)}</select></label>`
+          : this.type === 'place' ? html`<label class="select-field">${displayLabel}
+              <input class="address-input" type="text" autocomplete="off" placeholder="Straat, huisnummer en gemeente"
+                aria-describedby="address-hint" .value=${this.value} @input=${this._change}
+                @keydown=${(event: KeyboardEvent) => {
+                  if (event.key === 'ArrowDown' && this.suggestions.length) {
+                    event.preventDefault()
+                    this.shadowRoot?.querySelector<HTMLButtonElement>('.address-result')?.focus()
+                  }
+                  if (event.key === 'Escape') this.renderSuggestions([])
+                }}>
+            </label>
+            <p class="address-hint" id="address-hint">Voeg een gemeente of postcode toe om gerichter te zoeken.</p>`
           : html`<md-outlined-text-field
           @input=${(e) => this._change(e)}
-          .type=${this.type === 'place' ? 'text' : this.type}
+          .type=${this.type}
           .label=${displayLabel}
           .value=${this.value}>
-          ${this.type === 'place'
-            ? html`<custom-icon
+          <custom-icon
                 slot="leading-icon"
-                icon="location_on"></custom-icon>`
-            : html`<custom-icon
-                slot="leading-icon"
-                icon="info"></custom-icon>`}</md-outlined-text-field>`}
+                icon="info"></custom-icon></md-outlined-text-field>`}
 
-        <custom-dropdown
-          ><custom-selector
-            attr-for-selected="data-index"
-            @selected=${(event) => this.select(event)}></custom-selector>
-        </custom-dropdown>
+        ${this.type === 'place' && this.suggestions.length ? html`<div class="address-results" role="group" aria-label="Adresvoorstellen">
+          ${this.suggestions.map(({ placePrediction }, index) => html`<button class="address-result" type="button" @click=${() => void this.select(index)}>
+            <custom-icon icon="location_on"></custom-icon><span>
+              <strong>${String(placePrediction.mainText || placePrediction.text || '')}</strong>
+              ${placePrediction.secondaryText ? html`<small>${String(placePrediction.secondaryText)}</small>` : ''}
+            </span>
+          </button>`)}
+        </div>` : ''}
 
         ${this.type === 'place' && this.currentLocation
           ? html`<div class="place-actions">
@@ -437,6 +376,14 @@ export class DataInput extends LiteElement {
         ${this.type === 'place' && this.placeMessage
           ? html`<p class="place-message" role="alert">${this.placeMessage}</p>`
           : ''}
+        ${this.type === 'place' && this.gpsFallback && !this.locating ? html`<div class="manual-address">
+          <label class="select-field">Adres bij je gps-locatie
+            <input autocomplete="street-address" placeholder="Straat, huisnummer en gemeente" .value=${this.manualAddress}
+              @input=${(event: Event) => { this.manualAddress = (event.target as HTMLInputElement).value }}>
+          </label>
+          <button type="button" class="current-location" ?disabled=${this.manualAddress.trim().length < 5}
+            @click=${() => this.saveGpsAddress()}>Gebruik dit adres met gps</button>
+        </div>` : ''}
         ${this.type === 'place' && this.place?.formattedAddress
           ? html`<p class="selected-place"><strong>Geselecteerd:</strong> ${this.place.formattedAddress}</p>`
           : ''}

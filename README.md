@@ -54,6 +54,10 @@ De server gebruikt eerst `google.placesApiKey` uit `server.config.json` of `KEEP
 zijn ingesteld, hergebruikt hij automatisch dezelfde Maps-key uit de gebouwde frontendconfig. Als Places geen resultaat
 teruggeeft, blijft de stop als `Onbekende stop` bewaard.
 
+Voor **Gebruik huidige locatie** zoekt de server een adres op met Google Geocoding. Als je Places-key daar geen toegang
+toe heeft, kun je een aparte serversleutel instellen via `google.geocodingApiKey` of `KEEPIT_GOOGLE_GEOCODING_API_KEY`.
+Als de gps-positie wel beschikbaar is maar de adresopzoeking mislukt, kun je het adres zelf invullen en de gps-positie behouden.
+
 De webtracker werkt zolang Keepit actief is. Echte tracking wanneer de browser volledig afgesloten is vereist een
 native mobiele background-location component; de API `POST /api/timeline/position` is hiervoor al bruikbaar.
 

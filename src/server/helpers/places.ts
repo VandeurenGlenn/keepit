@@ -26,7 +26,8 @@ export const reverseGeocodeAddress = async (
   apiKeyOverride?: string,
   preferences: { language?: string; region?: string } = {}
 ): Promise<Place | undefined> => {
-  const apiKey = apiKeyOverride || (await getApiKey())
+  const apiKey = process.env.KEEPIT_GOOGLE_GEOCODING_API_KEY || config.google?.geocodingApiKey ||
+    apiKeyOverride || (await getApiKey())
   if (!apiKey) {
     console.warn('[places] Reverse geocoding unavailable: no Google API key configured')
     return undefined

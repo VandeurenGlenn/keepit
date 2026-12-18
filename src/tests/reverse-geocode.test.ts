@@ -34,3 +34,13 @@ test('reverse geocoding rejects incomplete Google responses', () => {
     undefined
   )
 })
+
+test('een volledig straatadres krijgt voorrang boven een ruwe locatie of onvolledig resultaat', () => {
+  const location = { latitude: 50.9944, longitude: 4.4842 }
+  const address = geocodeResponseToPlace({ status: 'OK', results: [
+    { place_id: 'broken' },
+    { place_id: 'area', formatted_address: '1933 Zaventem, België', types: ['postal_code'] },
+    { place_id: 'street', formatted_address: 'Mechelsesteenweg 147, 1933 Zaventem, België', types: ['street_address'] }
+  ] }, location)
+  assert.strictEqual(address?.id, 'street')
+})

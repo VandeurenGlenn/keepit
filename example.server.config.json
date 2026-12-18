@@ -6,7 +6,8 @@
     "secret": "replace-with-a-long-random-session-secret"
   },
   "google": {
-    "placesApiKey": ""
+    "placesApiKey": "",
+    "geocodingApiKey": ""
   },
   "icecat": {
     "username": "",
