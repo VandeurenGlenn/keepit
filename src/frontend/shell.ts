@@ -56,6 +56,7 @@ export class AppShell extends LiteElement {
   @property({ type: Boolean, attribute: 'is-menu-open', reflect: true }) accessor isMenuOpen = false
   @property({ type: Boolean, attribute: 'auth-resolving' }) accessor authResolving = false
   @property({ type: Boolean }) accessor authUnavailable = false
+  @property({ type: Boolean }) accessor switchingAccount = false
   private authAttempt = 0
   @property({ type: Array }) accessor unreadNotifications: AppNotification[] = []
   @property({ type: Boolean }) accessor notificationBusy = false
@@ -432,6 +433,7 @@ export class AppShell extends LiteElement {
   clearStoredAuth() {
     this.authAttempt++
     this.authUnavailable = false
+    this.switchingAccount = false
     this.routeRequest?.abort()
     this.routeLoading = false
     this.error = null
@@ -445,6 +447,9 @@ export class AppShell extends LiteElement {
     this.authResolving = false
     this.user = undefined
     this.userSignedIn = false
+    this.isMenuOpen = false
+    this.jobs = this.job = this.companies = this.users = undefined
+    this.invoices = this.invoice = this.quotes = this.quote = undefined
     this.unreadNotifications = []
     this.notificationBusy = false
     this.dismissedNotificationIds.clear()
@@ -464,6 +469,22 @@ export class AppShell extends LiteElement {
     queueMicrotask(() => {
       void this.ensureGoogleSignInUi()
     })
+  }
+
+  async signOut(switchAccount = false) {
+    if (!this.userSignedIn) return
+    if (hasUnsavedChanges() && !(await confirmAction({
+      title: switchAccount ? 'Van gebruiker wisselen?' : 'Uitloggen?',
+      message: 'Niet-opgeslagen wijzigingen op deze pagina gaan verloren.',
+      confirmLabel: switchAccount ? 'Wisselen' : 'Uitloggen'
+    }))) return
+    globalThis.google?.accounts?.id?.cancel?.()
+    globalThis.google?.accounts?.id?.disableAutoSelect?.()
+    this.clearStoredAuth()
+    this.switchingAccount = switchAccount
+    // Show the sign-in button, without immediately prompting for a Google account.
+    this.googlePromptAttempted = true
+    history.replaceState(null, '', '#!/home')
   }
 
   async loadGoogleScript() {
@@ -520,6 +541,7 @@ export class AppShell extends LiteElement {
           }
         },
         auto_select: false,
+        button_auto_select: false,
         context: 'signin',
         itp_support: true,
         use_fedcm_for_prompt: true
@@ -665,6 +687,7 @@ export class AppShell extends LiteElement {
     })
 
     client.addEventListener('message', (event) => {
+      if (globalThis.client !== client || !this.userSignedIn) return
       const { type, params, message } = JSON.parse(event.data)
       if (type === 'error') {
         if (message === 'Ticket session expired') {
@@ -825,6 +848,7 @@ export class AppShell extends LiteElement {
       mergedUser.picture = (await this.cacheProfilePicture(mergedUser.picture)) || mergedUser.picture
       if (!current()) return
       this.user = mergedUser
+      this.switchingAccount = false
       this.userSignedIn = true
       void flushOfflineActions()
       this.authResolving = false
@@ -946,8 +970,8 @@ export class AppShell extends LiteElement {
             </div>
 
             <div class="signed-out-hero-copy">
-              <h1>Meld je aan</h1>
-              <p>Meld je aan met Google om verder te werken.</p>
+              <h1>${this.switchingAccount ? 'Kies een ander account' : 'Meld je aan'}</h1>
+              <p>${this.switchingAccount ? 'Tik op de Google-knop en kies het account waarmee je Keepit wilt gebruiken.' : 'Meld je aan met Google om verder te werken.'}</p>
             </div>
 
             <div class="signed-out-highlights">
@@ -977,6 +1001,8 @@ export class AppShell extends LiteElement {
     }
     if (path === 'settings') {
       return html`<settings-view .user=${this.user} .appearance=${this.appearance}
+        @keepit-sign-out=${() => void this.signOut()}
+        @keepit-switch-account=${() => void this.signOut(true)}
         @keepit-appearance=${(event: CustomEvent<string>) => this.setAppearance(event.detail)}
         .onPreferencesSaved=${(userId, preferences) => {
           if (this.user?.id !== userId) return
@@ -1320,7 +1346,13 @@ export class AppShell extends LiteElement {
                 </section>
               </nav>
               <div class="drawer-bottom">
-                <div class="drawer-profile">${this.user?.picture?html`<img src=${this.user.picture} alt="" referrerpolicy="no-referrer" />`:html`<span class="drawer-avatar">${this.user?.name?.trim().charAt(0).toUpperCase()||'U'}</span>`}<div class="drawer-profile-copy"><strong>${this.user?.name||'Gebruiker'}</strong><span>${this.user?.roles?.includes('admin')?'Administrator':'Medewerker'}</span></div></div>
+                <button type="button" class="drawer-profile" @click=${() => void this.signOut(true)}>
+                  ${this.user?.picture ? html`<img src=${this.user.picture} alt="" referrerpolicy="no-referrer" />`
+                    : html`<span class="drawer-avatar" aria-hidden="true">${this.user?.name?.trim().charAt(0).toUpperCase() || 'U'}</span>`}
+                  <span class="drawer-profile-copy"><strong>${this.user?.name || 'Gebruiker'}</strong>
+                    <span>Van gebruiker wisselen</span></span>
+                  <custom-icon icon="chevron_right" aria-hidden="true"></custom-icon>
+                </button>
                 <build-info></build-info>
               </div>
             </aside>`

@@ -646,12 +646,22 @@ flex-container {
 
 .drawer-profile {
   display: grid;
-  grid-template-columns: 36px minmax(0, 1fr);
+  grid-template-columns: 36px minmax(0, 1fr) 16px;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
-  padding: 5px 0;
+  min-height: 48px;
+  padding: 5px 7px;
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius-control);
+  background: var(--app-panel);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
 }
+.drawer-profile:hover { background:var(--app-panel-strong); }
+.drawer-profile custom-icon { color:var(--app-accent-label); --custom-icon-color:currentColor; --custom-icon-size:16px; }
 
 .drawer-avatar,
 .drawer-profile img {

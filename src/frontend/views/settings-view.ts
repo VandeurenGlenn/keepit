@@ -99,6 +99,10 @@ export class SettingsView extends LiteElement {
     button { width:fit-content; cursor:pointer; }
     button:disabled { opacity:.55; cursor:default; }
     .primary { background:var(--app-accent); color:var(--md-sys-color-on-primary); }
+    .sign-out { display:inline-flex; align-items:center; gap:8px; }
+    .sign-out custom-icon { --custom-icon-size:18px; --custom-icon-color:currentColor; }
+    .account-actions { display:flex; flex-wrap:wrap; gap:8px; }
+    .account-email { overflow-wrap:anywhere; }
     .workspace-fields { display:flex; flex-wrap:wrap; align-items:end; gap:10px; }
     .workspace-fields label { display:grid; gap:5px; }
     [role=alert] { color:var(--md-sys-color-error); }
@@ -138,6 +142,18 @@ export class SettingsView extends LiteElement {
         ${this.preference('locationSuggestionNotifications', 'Start- en stopsuggesties', 'Locatiesuggesties starten of stoppen je werk nooit automatisch.')}
         ${this.preference('continuousTimelineLocation', 'Doorlopende locatietijdlijn', 'Optioneel: detecteer betekenisvolle stops terwijl Keepit actief is. Dit staat los van je handmatige start en stop.', false)}
         ${this.preferenceError ? html`<p role="alert">${this.preferenceError}</p>` : ''}
+      </section>
+      <section class="panel" aria-labelledby="account-title"><h2 id="account-title">Account</h2>
+        ${this.user?.email ? html`<p class="account-email">Ingelogd als <strong>${this.user.email}</strong></p>` : ''}
+        <p>Offline uren blijven op dit toestel bewaard bij het account dat ze heeft ingevoerd.</p>
+        <div class="account-actions">
+          <button type="button" @click=${() => this.dispatchEvent(new CustomEvent('keepit-switch-account', { bubbles: true, composed: true }))}>
+            Van gebruiker wisselen
+          </button>
+          <button type="button" class="sign-out" @click=${() => this.dispatchEvent(new CustomEvent('keepit-sign-out', { bubbles: true, composed: true }))}>
+            <custom-icon icon="logout"></custom-icon>Uitloggen
+          </button>
+        </div>
       </section>`
   }
 }

@@ -72,6 +72,7 @@ const server = createServer(async (req, res) => {
     }
     if (path === '/api/handshake') return res.writeHead(200, { 'Content-Type': 'text/plain' }).end('local-fixture')
     if (path === '/api/users/test-worker') return json(200, { id: 'test-worker', name: 'Medewerker', roles: ['user'] })
+    if (path === '/api/users/other-worker') return json(200, { id: 'other-worker', name: 'Tweede medewerker', roles: ['user'] })
     if (path === '/api/notifications') return json(200, [])
     if (path === '/api/settings') {
       if (req.method === 'PATCH') workspaceSettings = await body()
@@ -379,8 +380,27 @@ try {
     }, 'Opslaan wordt niet beschikbaar na wijziging van het adresland')
     saveWorkspace.click()
     await until(() => workspace().textContent.includes('opgeslagen'), 'Werkruimte-instellingen kunnen niet opgeslagen worden')
-    shell.userSignedIn = false
+    check(find(shell.shadowRoot.querySelector('settings-view').shadowRoot, 'Van gebruiker wisselen'), 'Accountwissel ontbreekt in Instellingen')
+    shell.shadowRoot.querySelector('.mobile-bottom-nav button[aria-controls="app-navigation"]').click()
+    const switchAccount = await until(() => shell.isMenuOpen && shell.shadowRoot.querySelector('button.drawer-profile'),
+      'Het profiel in de drawer is niet aanklikbaar')
+    switchAccount.click()
+    await until(() => shell.shadowRoot.querySelector('h1')?.textContent === 'Kies een ander account', 'Accountwissel toont de Google-aanmelding niet')
+    check(!localStorage.getItem('token') && shell.googlePromptAttempted, 'De oude sessie mag niet automatisch terugkomen')
+    await shell.setUser('fixture.' + btoa(JSON.stringify({
+      sub: 'other-worker', name: 'Tweede medewerker', email: 'other@example.test', exp: Math.floor(Date.now() / 1000) + 3600
+    })) + '.test')
+    check(shell.user?.id === 'other-worker' && shell.syncPending === 0, 'Het nieuwe account mag de offline wachtrij van het vorige account niet overnemen')
+    location.hash = '#!/settings'
+    const signOut = await until(() => {
+      const currentSettings = shell.shadowRoot.querySelector('settings-view')?.shadowRoot
+      return currentSettings && find(currentSettings, 'Uitloggen')
+    }, 'Uitloggen ontbreekt na het wisselen van gebruiker')
+    check(signOut, 'Uitloggen ontbreekt in Instellingen')
+    signOut.click()
     const logo = await until(() => shell.shadowRoot.querySelector('.signed-out-logo'), 'Keepit-logo ontbreekt op het aanmeldscherm')
+    check(!localStorage.getItem('token') && !localStorage.getItem('ticket'), 'Uitloggen verwijdert de sessie niet')
+    check(JSON.parse(localStorage.getItem(key)).length === 2, 'Uitloggen mag bewaarde offline uren niet verwijderen')
     await logo.decode()
     check(logo.getAttribute('src') === '/assets/keepit-icon.svg' && logo.getBoundingClientRect().width <= 56, 'Het logo op mobiel moet zichtbaar en compact zijn')
     shell.remove()
