@@ -1,7 +1,7 @@
 const routes = new Set([
   'home', 'timeline', 'planning', 'jobs', 'job', 'quotes', 'quote',
   'companies', 'suppliers', 'invoices', 'invoice', 'shop', 'users',
-  'backups', 'reports', 'register', 'checkin', 'checkout', 'sync'
+  'backups', 'reports', 'register', 'checkin', 'checkout', 'sync', 'settings'
 ])
 
 export function parseWorkspaceRoute(hash: string) {

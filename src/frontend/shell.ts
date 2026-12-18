@@ -975,6 +975,15 @@ export class AppShell extends LiteElement {
     if (path === 'home') {
       return html` <home-view></home-view> `
     }
+    if (path === 'settings') {
+      return html`<settings-view .user=${this.user} .appearance=${this.appearance}
+        @keepit-appearance=${(event: CustomEvent<string>) => this.setAppearance(event.detail)}
+        .onPreferencesSaved=${(userId, preferences) => {
+          if (this.user?.id !== userId) return
+          this.user = { ...this.user, preferences: { ...this.user.preferences, ...preferences } }
+          this.syncTimelineTracker()
+        }}></settings-view>`
+    }
 
     if (path === 'quote') {
       return html` <quote-view
@@ -1306,13 +1315,11 @@ export class AppShell extends LiteElement {
                   <a href="#!/backups" aria-current=${this.selected === 'backups' ? 'page' : undefined} class=${this.selected === 'backups' ? 'nav-item active' : 'nav-item'}><custom-icon icon="backup"></custom-icon>Back-ups</a>
                   <a href="#!/reports" aria-current=${this.selected === 'reports' ? 'page' : undefined} class=${this.selected === 'reports' ? 'nav-item active' : 'nav-item'}><custom-icon icon="analytics"></custom-icon>Rapporten</a>
                 </section>` : ''}
+                <section class="nav-section" aria-label="Instellingen">
+                  ${this.navLink('settings', 'settings', 'Instellingen')}
+                </section>
               </nav>
               <div class="drawer-bottom">
-                <label class="appearance-control">Thema
-                  <select @change=${(event: Event) => this.setAppearance((event.target as HTMLSelectElement).value)}>
-                    ${[['system', 'Systeem'], ['light', 'Licht'], ['dark', 'Donker']].map(([value, label]) => html`<option value=${value} ?selected=${this.appearance === value}>${label}</option>`)}
-                  </select>
-                </label>
                 <div class="drawer-profile">${this.user?.picture?html`<img src=${this.user.picture} alt="" referrerpolicy="no-referrer" />`:html`<span class="drawer-avatar">${this.user?.name?.trim().charAt(0).toUpperCase()||'U'}</span>`}<div class="drawer-profile-copy"><strong>${this.user?.name||'Gebruiker'}</strong><span>${this.user?.roles?.includes('admin')?'Administrator':'Medewerker'}</span></div></div>
                 <build-info></build-info>
               </div>

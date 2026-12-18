@@ -1,25 +1,19 @@
 import { LiteElement, html, css, property } from '@vandeurenglenn/lite'
 import '@vandeurenglenn/lite-elements/icon.js'
 import { api } from '../api/client.js'
-import type { AppSettings, PlanningEntry, Prestation } from '../../types/index.js'
+import type { PlanningEntry, Prestation } from '../../types/index.js'
 import { workdayPlan } from '../../helpers/workday.js'
 import { materialPlacementRows } from '../../helpers/material-placement.js'
-import { setCachedAppSettings } from '../helpers/place-settings.js'
-import { showToast } from '../helpers/toast.js'
 
 export class HomeView extends LiteElement {
   @property({ type: Object, consumes: true }) accessor user
   @property({ type: Object, consumes: true }) accessor jobs
-  @property({ type: Boolean }) accessor savingPreference = false
   @property({ type: Object }) accessor control: any
   @property({ type: Array }) accessor todayPlanning: PlanningEntry[] = []
   @property({ type: String }) accessor workdayError = ''
   @property({ type: Boolean }) accessor workdayLoading = false
   @property({ type: Object }) accessor activeSession: (Prestation & { id: string }) | undefined
   @property({ type: Number }) accessor now = Date.now()
-  @property({ type: Object }) accessor appSettings: AppSettings = {}
-  @property({ type: String }) accessor addressCountryDraft = ''
-  @property({ type: Boolean }) accessor savingAppSettings = false
   clockTimer?: ReturnType<typeof setInterval>
   private dashboardRequest = 0
   private refreshWorkday = () => { if (!this.user?.roles?.includes('admin')) void this.loadDashboard() }
@@ -50,16 +44,12 @@ export class HomeView extends LiteElement {
     try {
       const timelinePromise = this.user?.currentJob ? api.getMyTimeline(90).catch(() => []) : Promise.resolve([])
       if (admin) {
-        const [control, timeline, settings] = await Promise.all([
+        const [control, timeline] = await Promise.all([
           api.getControlCenter(),
-          timelinePromise,
-          api.getAppSettings()
+          timelinePromise
         ])
         if (!current()) return
         this.control = control
-        this.appSettings = settings
-        this.addressCountryDraft = settings.addressCountry || ''
-        setCachedAppSettings(settings)
         this.setActiveSession(timeline)
       } else {
         this.workdayLoading = true
@@ -638,59 +628,6 @@ export class HomeView extends LiteElement {
       .slice(0, 6)
   }
 
-  async toggleContinuousTimeline() {
-    if (this.savingPreference) return
-    const enabled = !this.user?.preferences?.continuousTimelineLocation
-    this.savingPreference = true
-    try {
-      if (enabled && 'Notification' in window && Notification.permission === 'default') {
-        await Notification.requestPermission().catch(() => undefined)
-      }
-      await api.updateContinuousTimelinePreference(enabled)
-      this.user.preferences = { ...this.user.preferences, continuousTimelineLocation: enabled }
-      this.requestRender()
-      window.dispatchEvent(new CustomEvent('keepit-timeline-preference', { detail: { enabled } }))
-    } catch {
-      showToast('De locatievoorkeur kon niet worden opgeslagen. Probeer opnieuw.')
-    } finally {
-      this.savingPreference = false
-    }
-  }
-
-  async toggleNotificationPreference(
-    key: 'planningNotifications' | 'planningEmailNotifications' | 'locationSuggestionNotifications'
-  ) {
-    if (this.savingPreference) return
-    const enabled = this.user?.preferences?.[key] !== false
-    this.savingPreference = true
-    try {
-      const preferences = await api.updateUserPreferences({ [key]: !enabled })
-      this.user.preferences = { ...this.user.preferences, ...preferences }
-      this.requestRender()
-      window.dispatchEvent(new CustomEvent('keepit-timeline-preference'))
-    } catch {
-      showToast('De meldingsvoorkeur kon niet worden opgeslagen. Probeer opnieuw.')
-    } finally {
-      this.savingPreference = false
-    }
-  }
-
-  async saveAddressCountry() {
-    this.savingAppSettings = true
-    try {
-      const settings = await api.updateAppSettings({ addressCountry: this.addressCountryDraft || undefined })
-      this.appSettings = settings
-      this.addressCountryDraft = settings.addressCountry || ''
-      setCachedAppSettings(settings)
-      window.dispatchEvent(new CustomEvent('keepit-toast', { detail: { message: 'Globale adresinstelling opgeslagen.' } }))
-    } catch (error) {
-      console.error('App settings update failed', error)
-      window.dispatchEvent(new CustomEvent('keepit-toast', { detail: { message: 'De adresinstelling kon niet opgeslagen worden.' } }))
-    } finally {
-      this.savingAppSettings = false
-    }
-  }
-
   renderWorkday() {
     const activeId = this.user?.currentJob
     const { focus, next } = workdayPlan(this.todayPlanning, this.jobs || {}, this.user?.id || '', this.now, activeId)
@@ -746,37 +683,7 @@ export class HomeView extends LiteElement {
   }
 
   render() {
-    const tracking = Boolean(this.user?.preferences?.continuousTimelineLocation)
     if (this.user?.roles?.includes('admin')) return this.renderAdminDashboard()
-    const notifications = html`<section class="privacy-card settings-card">
-        <div class="privacy-copy">
-          <span class="eyebrow">Meldingsvoorkeuren</span>
-          <h2>Kies welke suggesties je ontvangt</h2>
-          <p class="muted">
-            Planning en locatievoorstellen blijven apart instelbaar. Geen enkele melding start of stopt automatisch
-            werk.
-          </p>
-        </div>
-        <div class="privacy-actions">
-          <button
-            class="secondary"
-            ?disabled=${this.savingPreference}
-            @click=${() => this.toggleNotificationPreference('planningNotifications')}>
-            Planning: ${this.user?.preferences?.planningNotifications === false ? 'uit' : 'aan'}</button
-          ><button
-            class="secondary"
-            ?disabled=${this.savingPreference}
-            @click=${() => this.toggleNotificationPreference('planningEmailNotifications')}>
-            Planning via e-mail: ${this.user?.preferences?.planningEmailNotifications === false ? 'uit' : 'aan'}</button
-          ><button
-            class="secondary"
-            ?disabled=${this.savingPreference}
-            @click=${() => this.toggleNotificationPreference('locationSuggestionNotifications')}>
-            Locatiesuggesties: ${this.user?.preferences?.locationSuggestionNotifications === false ? 'uit' : 'aan'}
-          </button>
-        </div>
-      </section>`
-
     return html`
       ${this.renderWorkday()}
 
@@ -792,35 +699,6 @@ export class HomeView extends LiteElement {
         <a class="muted" href="#!/jobs">Alle jobs</a>
       </details>` : ''}
 
-      <details class="dashboard-settings">
-        <summary>Meldingen en locatievoorkeuren</summary>
-        ${notifications}
-      <section class="privacy-card settings-card">
-        <div class="privacy-copy">
-          <span class="eyebrow">Optionele 24u-tijdlijn</span>
-          <h2>${tracking ? 'Toestemming voor de 24u-tijdlijn staat aan' : 'Doorlopend volgen blijft jouw keuze'}</h2>
-          <p class="muted">
-            ${tracking
-              ? 'De timeline-checker detecteert betekenisvolle stops zolang Keepit actief is. Je kunt de toestemming altijd intrekken.'
-              : 'Start- en eindlocaties horen bij je expliciete check-in en checkout. Alleen doorlopende 24u-locatiecontrole vereist deze extra opt-in.'}
-          </p>
-        </div>
-        <div class="privacy-actions">
-          <a
-            class="secondary"
-            href="#!/timeline">
-            <custom-icon icon="timeline"></custom-icon>
-            Tijdlijn
-          </a>
-          <button
-            class="secondary"
-            ?disabled=${this.savingPreference}
-            @click=${() => this.toggleContinuousTimeline()}>
-            ${tracking ? '24u-tijdlijn uitzetten' : '24u-tijdlijn toestaan'}
-          </button>
-        </div>
-      </section>
-      </details>
     `
   }
 
@@ -880,29 +758,7 @@ export class HomeView extends LiteElement {
           </a>`)}
         </div>` : html`<p class="review-empty muted">${this.control ? 'Geen urenregistraties die controle vragen.' : 'Geen overzicht beschikbaar.'}</p>`}
       </section>
-      <details class="dashboard-settings">
-        <summary>Werkruimte-instellingen</summary>
-        <section class="privacy-card settings-card">
-        <div class="privacy-copy">
-          <span class="eyebrow">Globale instelling</span>
-          <h2>Standaardland voor adressen</h2>
-          <p class="muted">Automatisch gebruikt het land uit de browser. Kies hier een land om dit voor iedereen te overschrijven.</p>
-        </div>
-        <div class="settings-controls">
-          <label class="settings-field">Adresland
-            <select .value=${this.addressCountryDraft} @change=${(event: Event) => (this.addressCountryDraft = (event.target as HTMLSelectElement).value)}>
-              <option value="">Automatisch via browser</option>
-              <option value="BE">België</option>
-              <option value="NL">Nederland</option>
-              <option value="LU">Luxemburg</option>
-              <option value="FR">Frankrijk</option>
-              <option value="DE">Duitsland</option>
-            </select>
-          </label>
-          <button class="secondary" ?disabled=${this.savingAppSettings || this.addressCountryDraft === (this.appSettings.addressCountry || '')} @click=${() => void this.saveAddressCountry()}>${this.savingAppSettings ? 'Opslaan…' : 'Opslaan'}</button>
-        </div>
-        </section>
-      </details>`
+    `
   }
 }
 

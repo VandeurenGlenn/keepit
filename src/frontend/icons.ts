@@ -28,6 +28,7 @@ export default html` <custom-icon-set>
     <span name="history">@symbol-history</span>
     <span name="event_busy">@symbol-event_busy</span>
     <span name="admin_panel_settings">@symbol-admin_panel_settings</span>
+    <span name="settings">@symbol-settings</span>
     <span name="my_location">@symbol-my_location</span>
 
     <span name="cameraswitch">@symbol-cameraswitch</span>

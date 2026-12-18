@@ -17,6 +17,7 @@ const installMetadata = builtIndex.match(/<(?:meta\s+name="viewport"|link\s+rel=
 const profile = await mkdtemp(join(tmpdir(), 'keepit-browser-'))
 const posts = []
 let workerRevision = 1
+let workspaceSettings = { addressCountry: 'BE' }
 const now = new Date().toISOString()
 let job = { name: 'Testwerf', createdAt: now, updatedAt: now, place: { formattedAddress: 'Teststraat 1' },
   notes: [{ text: 'Sleutel ligt klaar' }], materials: [{ name: 'Kabel', quantity: 10, unit: 'stuk' }] }
@@ -71,6 +72,11 @@ const server = createServer(async (req, res) => {
     if (path === '/api/handshake') return res.writeHead(200, { 'Content-Type': 'text/plain' }).end('local-fixture')
     if (path === '/api/users/test-worker') return json(200, { id: 'test-worker', name: 'Medewerker', roles: ['user'] })
     if (path === '/api/notifications') return json(200, [])
+    if (path === '/api/settings') {
+      if (req.method === 'PATCH') workspaceSettings = await body()
+      return json(200, workspaceSettings)
+    }
+    if (path === '/api/users/me/preferences') return json(200, await body())
     if (path === '/api/jobs') return json(200, { job, closed: { name: 'Oude job' } })
     if (path === '/api/shop/products') {
       const offset = Number(searchParams.get('offset')) || 0
@@ -307,6 +313,29 @@ try {
     check(aboveNav(products), 'Het productraster loopt onder de navigatiebalk')
     products.scrollTop = products.scrollHeight
     check(products.scrollTop > 0, 'De producten moeten tot het einde kunnen scrollen')
+    check(shell.shadowRoot.querySelector('a[href="#!/settings"]'), 'Instellingen ontbreken in het menu')
+    location.hash = '#!/settings'
+    const settings = await until(() => shell.shadowRoot.querySelector('settings-view'), 'Instellingen openen niet')
+    await until(() => settings.shadowRoot?.querySelector('#appearance-title'), 'Persoonlijke instellingen laden niet')
+    check(!settings.shadowRoot.querySelector('#workspace-title'), 'Medewerker mag werkruimte-instellingen niet zien')
+    select(settings.shadowRoot.querySelector('select'), 'dark')
+    await until(() => document.documentElement.dataset.appearance === 'dark', 'Thema instellen werkt niet')
+    settings.shadowRoot.querySelector('[role=switch]').click()
+    await until(() => shell.user.preferences?.planningNotifications === false, 'Persoonlijke voorkeur wordt niet toegepast')
+    shell.user = { ...shell.user, roles: ['admin'] }
+    location.hash = '#!/shop'
+    await until(() => shell.shadowRoot.querySelector('shop-view'), 'Shop heropenen mislukt')
+    location.hash = '#!/settings'
+    const country = await until(() => shell.shadowRoot.querySelector('settings-view')?.shadowRoot?.querySelector('.workspace-fields select'), 'Werkruimte-instellingen ontbreken voor admin')
+    check(country.value === 'BE', 'Bewaarde adresinstelling wordt niet getoond')
+    select(country, 'NL')
+    const workspace = () => shell.shadowRoot.querySelector('settings-view').shadowRoot.querySelector('[aria-labelledby="workspace-title"]')
+    const saveWorkspace = await until(() => {
+      const button = find(workspace(), 'Opslaan')
+      return button && !button.disabled && button
+    }, 'Opslaan wordt niet beschikbaar na wijziging van het adresland')
+    saveWorkspace.click()
+    await until(() => workspace().textContent.includes('opgeslagen'), 'Werkruimte-instellingen kunnen niet opgeslagen worden')
     shell.userSignedIn = false
     const logo = await until(() => shell.shadowRoot.querySelector('.signed-out-logo'), 'Keepit-logo ontbreekt op het aanmeldscherm')
     await logo.decode()
