@@ -415,7 +415,7 @@ export class PlanningView extends LiteElement {
     .editor { position:fixed; isolation:isolate; z-index:1200; top:0; right:0; bottom:0; display:flex; flex-direction:column; width:min(440px,100vw); background:var(--md-sys-color-background); border-left:1px solid var(--app-border); box-shadow:-24px 0 60px rgba(0,0,0,.22); }
     .editor-head { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:20px; border-bottom:1px solid var(--app-border); }
     .editor-head h2 { font-size:1.18rem; }
-    .editor-body { display:flex; flex:1; flex-direction:column; gap:17px; overflow:auto; padding:20px; }
+    .editor-body { display:flex; flex:1; min-height:0; flex-direction:column; gap:17px; overflow:auto; overscroll-behavior:contain; padding:20px; }
     label,.field-group { display:flex; flex-direction:column; gap:7px; color:var(--md-sys-color-on-surface-variant); font-size:.78rem; font-weight:500; }
     input,select,textarea { width:100%; box-sizing:border-box; border:1px solid var(--app-border); border-radius:11px; background:var(--app-panel); color:var(--md-sys-color-on-surface); }
     input,select { height:44px; padding:0 12px; }

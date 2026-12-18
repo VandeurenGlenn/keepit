@@ -208,7 +208,10 @@ QuoteView.styles = [...QuoteView.styles, css`
     .manual .field:first-child { grid-column:1/-1; }
     .line { grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(max-content,.85fr) 40px; }
     .line-name { grid-column:1/-1; }
-    .line input,.field input,.field select,.field textarea { font-size:16px; }
+    .line input,.field input,.field select,.field textarea,.tools input,.product input,.import-grid textarea,.import-grid select { font-size:16px; }
+    .picker { box-sizing:border-box; }
+    .picker-body { min-height:0; overscroll-behavior:contain; }
+    .picker-foot { flex-wrap:wrap; padding-bottom:max(14px, env(safe-area-inset-bottom)); }
   }
 `]
 customElements.define('quote-view',QuoteView)

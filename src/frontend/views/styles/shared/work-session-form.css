@@ -1,4 +1,6 @@
 .form-panel { box-shadow:none; }
+.session-time-options summary { display:list-item; width:fit-content; padding:10px 0; min-height:24px; cursor:pointer; color:var(--app-accent-label); }
+.session-time-options[open] .session-time { margin-top:6px; }
 .session-time { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
 .session-time input { width:100%; min-width:0; height:48px; padding:0 10px; border:1px solid var(--app-border); border-radius:var(--app-radius-control); background:var(--app-panel-strong); font:inherit; font-size:1rem; }
 .session-time input::-webkit-calendar-picker-indicator { filter:none; }

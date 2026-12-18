@@ -997,7 +997,7 @@ export class InvoicesView extends JobsMixin(CompaniesMixin(LiteElement)) {
       this.invoices[data.uuid] = data.content
       this.closeInvoiceForm()
       this.requestRender()
-      showToast('Factuur bewaard.')
+      showToast('Conceptfactuur bewaard. Er is niets verstuurd.')
     } catch (error) {
       console.error('Error saving invoice:', error)
       showToast(error instanceof Error ? error.message : 'De factuur kon niet bewaard worden.')
@@ -1044,17 +1044,11 @@ export class InvoicesView extends JobsMixin(CompaniesMixin(LiteElement)) {
         <span class="panel-kicker">Facturatie</span>
           <div class="panel-title-row">
             <div class="panel-title-wrap">
-              <h2 class="panel-title">Nieuwe factuur</h2>
+              <h2 class="panel-title">Nieuwe conceptfactuur</h2>
               <p class="panel-description">Controleer de job, klant, factureerbare uren en resterende materialen.</p>
             </div>
             <div class="form-actions">
               <button ?disabled=${this.savingInvoice} @click=${() => this.closeInvoiceForm()}>Annuleren</button>
-              <button
-                class="primary"
-                ?disabled=${this.savingInvoice || this.billingLoading || this.billingLoadFailed}
-                @click=${() => this._saveInvoice()}>
-                ${this.savingInvoice ? 'Bewaren…' : 'Factuur bewaren'}
-              </button>
             </div>
           </div>
         </div>
@@ -1122,12 +1116,13 @@ export class InvoicesView extends JobsMixin(CompaniesMixin(LiteElement)) {
               <option value="interim">Tussenfactuur</option>
               <option value="final">Eindfactuur</option>
             </select>
+            <small>Het type verandert je selectie niet. Alleen gekozen uren en getoonde materialen gaan mee.</small>
           </label>
 
           <div class="materials-panel">
             <div class="materials-header">
               <div class="materials-header-meta">
-                <h3>Gebruikte materialen</h3>
+                <h3>Materialen op deze factuur</h3>
                 <span class="materials-total-inline">Totaal € ${this.materialsTotal.toFixed(2)}</span>
                 ${this.materialDiscount?.rate ? html`<span class="materials-total-inline">
                   Na materiaalkorting (${this.materialDiscount.rate}%): €
@@ -1326,9 +1321,21 @@ export class InvoicesView extends JobsMixin(CompaniesMixin(LiteElement)) {
 
           <md-outlined-text-field
             class="notes-field"
-            label="Notities"
+            label="Interne notities"
             @input=${(e: Event) => { this.notes = (e.target as HTMLInputElement).value }}>
           </md-outlined-text-field>
+          ${this.billingJob && !this.billingLoading && !this.billingLoadFailed ? html`
+          <dl class="billing-summary">
+            <div><dt>Geselecteerde uren</dt><dd>${(durationMs / millisecondsPerHour).toLocaleString('nl-BE', { maximumFractionDigits: 2 })} u</dd></div>
+            <div><dt>Blijft open</dt><dd>${durationToHours(this.availableHours.reduce((sum, row) => sum + row.duration, 0) - durationMs)}</dd></div>
+            <div><dt>Werkuren · excl. btw</dt><dd>${durationMs > 0 && labor === undefined ? 'Vul een uurtarief in' : euro.format(labor ?? 0)}</dd></div>
+            <div><dt>Materialen${this.materialDiscount?.rate ? ' na materiaalkorting' : ''} · excl. btw</dt><dd>${euro.format(discountedMaterials)}</dd></div>
+            <div><dt>Totaal excl. btw</dt><dd>${durationMs > 0 && labor === undefined ? '–' : euro.format(discountedMaterials + (labor ?? 0))}</dd></div>
+          </dl>` : ''}
+          <div class="form-actions">
+            <button type="button" class="primary" ?disabled=${!this.billingJob || this.savingInvoice || this.billingLoading || this.billingLoadFailed}
+              @click=${() => this._saveInvoice()}>${this.savingInvoice ? 'Bewaren…' : 'Concept bewaren'}</button>
+          </div>
         </div>
       </section>
     `

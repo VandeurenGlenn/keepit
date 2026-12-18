@@ -899,18 +899,20 @@ export class ShopView extends LiteElement {
 
       :host { background:none; }
       .cart-button,.cart-icon-button,.checkout-button { background:var(--app-accent); border-color:var(--app-accent-strong); border-radius:var(--app-radius-control); box-shadow:none; }
-      .controls { padding-bottom:12px; }
-      .shop-heading { display:flex; align-items:center; justify-content:space-between; gap:10px; }
-      .shop-heading h1 { margin:0; font-size:1.65rem; font-weight:650; }
-      .shop-heading p { margin:2px 0 0; color:var(--md-sys-color-on-surface-variant); font-size:.8rem; }
+      .controls { position:relative; z-index:2; gap:4px; padding-bottom:6px; }
+      .controls .header { flex-wrap:nowrap; gap:8px; }
+      .shop-title { flex:none; margin:0 4px 0 0; font-size:1.2rem; font-weight:650; }
       .search-bar { position:relative; min-width:0; }
       .search-bar custom-icon { position:absolute; top:50%; left:12px; transform:translateY(-50%); color:var(--md-sys-color-on-surface-variant); pointer-events:none; }
       custom-icon { --custom-icon-color:currentColor; --custom-icon-size:19px; }
       .search-input { min-height:44px; padding:8px 12px 8px 38px; border:1px solid var(--app-border); border-radius:10px; background:var(--app-panel); box-shadow:none; }
-      .shop-heading .cart-button { min-height:44px; min-width:44px; width:auto; padding:0 12px; background:var(--app-panel); color:var(--md-sys-color-on-surface); border-color:var(--app-border); box-shadow:none; }
-      .catalog-status { display:flex; align-items:center; justify-content:space-between; min-height:24px; gap:8px; }
-      .result-count { margin:0; padding:0; white-space:normal; }
-      .filter-trigger { display:none; }
+      .controls .cart-button,.filter-trigger { display:inline-flex; align-items:center; justify-content:center; gap:6px; flex:none; min-height:44px; min-width:44px; width:auto; padding:0 10px; border:1px solid var(--app-border); border-radius:10px; background:var(--app-panel); color:var(--md-sys-color-on-surface); font:inherit; font-size:.78rem; box-shadow:none; cursor:pointer; }
+      .filter-trigger[aria-expanded=true] { background:var(--app-accent-soft); color:var(--app-accent-label); }
+      .controls .filter-bar { position:absolute; inset:100% 0 auto auto; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; width:min(100%, 410px); max-height:50dvh; overflow:auto; overscroll-behavior:contain; box-sizing:border-box; padding:10px; border:1px solid var(--app-border); border-radius:var(--app-radius-panel); background:var(--md-sys-color-surface); box-shadow:0 8px 26px rgb(0 0 0 / .24); }
+      .controls .filter-bar[hidden] { display:none; }
+      .filter-bar :is(.filter-select,.filter-toggle,.clear-filters) { width:100%; min-width:0; box-sizing:border-box; }
+      .filter-select { padding-right:8px; }
+      .result-count { margin:0; padding:0 2px; color:var(--md-sys-color-on-surface-variant); line-height:1.35; }
       .product-card,.product-card:hover { background:var(--app-panel); box-shadow:none; }
       .product-card { min-width:0; border-radius:var(--app-radius-panel); min-height:0; }
       .product-name { display:block; height:auto; padding:0; border:0; background:none; color:inherit; font:inherit; font-size:.94rem; font-weight:650; text-align:left; cursor:pointer; overflow-wrap:anywhere; }
@@ -920,17 +922,10 @@ export class ShopView extends LiteElement {
       .product-identity { color:var(--md-sys-color-on-surface-variant); font-size:.72rem; line-height:1.35; overflow-wrap:anywhere; }
       .products-scroll { scroll-padding-block:6px; }
       @media(max-width:720px) {
-        .shop-heading h1 { font-size:1.35rem; }
-        .shop-heading p { display:none; }
-        .controls { gap:8px; }
-        .filter-trigger { display:inline-flex; align-items:center; justify-content:center; gap:6px; flex:none; min-height:44px; padding:0 10px; border:1px solid var(--app-border); border-radius:10px; background:var(--app-panel); color:inherit; font:inherit; font-size:.78rem; cursor:pointer; }
-        .filter-trigger[aria-expanded=true] { background:var(--app-accent-soft); color:var(--app-accent-label); }
-        .filter-bar { grid-template-columns:repeat(2,minmax(0,1fr)); padding:8px; border:1px solid var(--app-border); border-radius:10px; background:var(--app-panel); }
-        .filter-bar:not(.expanded) { display:none; }
-        .filter-select { padding-right:8px; }
+        .shop-title { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+        .toolbar-label { display:none; }
         .search-input { font-size:16px; }
         .search-bar { flex:1 1 0; }
-        .header { flex-wrap:nowrap; }
       }
     `
   ]
@@ -1254,11 +1249,11 @@ export class ShopView extends LiteElement {
     try {
       const result = await api.createShopOrder({
         items,
-        notes: 'Order placed via shop'
+        notes: 'Interne bestelling via Keepit'
       })
 
       if (result.ok) {
-        showToast(`Bestelling #${result.orderId} is aangemaakt.`)
+        showToast('Interne bestelling aangemaakt. Er is niets naar de leverancier verstuurd.')
         this.cart = new Map()
         this.cartProducts.clear()
         this.showCart = false
@@ -1556,15 +1551,14 @@ export class ShopView extends LiteElement {
     const filterCount = [this.sourceFilter !== 'all', this.categoryFilter !== 'all', this.priceFilter !== 'all', this.favoritesOnly].filter(Boolean).length
     return html`
       <div class="container">
-        <div class="controls">
-          <div class="shop-heading">
-            <div><h1>Shop</h1><p>Productcatalogus van Desco en Alelek</p></div>
-            <button type="button" class="cart-button" aria-expanded=${this.showCart ? 'true' : 'false'} aria-controls="shop-cart" @click=${this.toggleCart}>
-              <custom-icon icon="shopping_cart"></custom-icon>Winkelmand
-              ${this.getCartItemCount() > 0 ? html`<span class="cart-count">${this.getCartItemCount()}</span>` : ''}
-            </button>
-          </div>
+        <div class="controls" @keydown=${(event: KeyboardEvent) => {
+          if (event.key !== 'Escape' || !this.filtersOpen) return
+          event.preventDefault()
+          this.filtersOpen = false
+          this.shadowRoot?.querySelector<HTMLButtonElement>('.filter-trigger')?.focus()
+        }}>
           <div class="header">
+            <h1 class="shop-title">Shop</h1>
             <div class="search-bar">
               <custom-icon icon="search"></custom-icon>
               <input
@@ -1581,14 +1575,22 @@ export class ShopView extends LiteElement {
               </datalist>
             </div>
 
-            <button type="button" class="filter-trigger" aria-expanded=${this.filtersOpen ? 'true' : 'false'} aria-controls="shop-filters" @click=${() => { this.filtersOpen = !this.filtersOpen }}>
-              <custom-icon icon="filter_list"></custom-icon>Filters${filterCount ? ` (${filterCount})` : ''}
+            <button type="button" class="filter-trigger" aria-label=${filterCount ? `Filters: ${filterCount} actief` : 'Filters'} aria-expanded=${this.filtersOpen ? 'true' : 'false'} aria-controls="shop-filters" @click=${() => {
+              this.filtersOpen = !this.filtersOpen
+              if (this.filtersOpen) requestAnimationFrame(() => { if (this.filtersOpen) this.shadowRoot?.getElementById('shop-filters')?.querySelector('select')?.focus() })
+            }}>
+              <custom-icon icon="filter_list"></custom-icon><span class="toolbar-label">Filters</span>${filterCount ? html`<span aria-hidden="true">${filterCount}</span>` : ''}
+            </button>
+            <button type="button" class="cart-button" aria-label="Winkelmand" aria-expanded=${this.showCart ? 'true' : 'false'} aria-controls="shop-cart" @click=${() => { this.filtersOpen = false; this.toggleCart() }}>
+              <custom-icon icon="shopping_cart"></custom-icon><span class="toolbar-label">Winkelmand</span>
+              ${this.getCartItemCount() > 0 ? html`<span class="cart-count">${this.getCartItemCount()}</span>` : ''}
             </button>
           </div>
 
           <div
             id="shop-filters"
-            class=${this.filtersOpen ? 'filter-bar expanded' : 'filter-bar'}
+            class="filter-bar"
+            ?hidden=${!this.filtersOpen}
             aria-label="Productfilters">
             <select
               class="filter-select"
@@ -1650,7 +1652,7 @@ export class ShopView extends LiteElement {
               Wis filters
             </button>
           </div>
-          <div class="catalog-status"><span class="result-count" role="status">${this.loading ? 'Producten laden…' : this.productLoadFailed ? 'Catalogus niet beschikbaar' : `${this.totalProducts} ${this.totalProducts === 1 ? 'product' : 'producten'}`}${filterCount && !this.loading && !this.productLoadFailed ? ` · ${filterCount} actief` : ''}</span></div>
+          <div class="result-count" role="status">${this.loading ? 'Producten laden…' : this.productLoadFailed ? 'Catalogus niet beschikbaar' : `${this.totalProducts} ${this.totalProducts === 1 ? 'product' : 'producten'}`}</div>
         </div>
 
         <div
@@ -1711,11 +1713,12 @@ export class ShopView extends LiteElement {
                     `
                 )}
                 <div class="cart-total">Totaal: ${euro.format(this.getCartTotal())}</div>
+                <p>Dit maakt alleen een bestelling in Keepit aan. Er wordt niets naar de leverancier verstuurd.</p>
                 <button
                   class="checkout-button"
                   ?disabled=${this.ordering}
                   @click=${this.checkout}>
-                  ${this.ordering ? 'Bestelling verwerken…' : 'Bestellen'}
+                  ${this.ordering ? 'Bestelling aanmaken…' : 'Interne bestelling aanmaken'}
                 </button>
               `}
         </div>

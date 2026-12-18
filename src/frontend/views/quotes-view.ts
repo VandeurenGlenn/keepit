@@ -133,5 +133,8 @@ QuotesView.styles = [...QuotesView.styles, css`
   .empty h3 { color:var(--md-sys-color-on-surface); }
   @media(max-width:760px) { .quote-link { grid-template-columns:minmax(0,1fr) auto; padding:12px; } .card-icon { display:none; } }
   @media(max-width:360px) { .status-filters button { padding:0 8px; } .copy time { display:block; margin:5px 0 0; } }
+  .dialog { box-sizing:border-box; max-height:calc(100dvh - 36px); overflow:auto; overscroll-behavior:contain; }
+  .dialog-actions { flex-wrap:wrap; }
+  @media(max-width:760px) { input,select { font-size:16px; } }
 `]
 customElements.define('quotes-view',QuotesView)

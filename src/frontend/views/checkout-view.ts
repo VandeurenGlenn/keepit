@@ -17,12 +17,11 @@ export class CheckoutView extends JobsMixin(LiteElement) {
   @property({ type: Boolean }) accessor submitting = false
   @property({ type: String }) accessor error = ''
   @property({ type: Boolean }) accessor queued = false
-  date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Brussels' }).format(new Date())
+  date = new Intl.DateTimeFormat('sv-SE').format(new Date())
 
   time = new Date().toLocaleTimeString('nl-BE', {
     hour: '2-digit',
     minute: '2-digit',
-    timeZone: 'Europe/Brussels',
     hour12: false
   })
 
@@ -37,7 +36,8 @@ export class CheckoutView extends JobsMixin(LiteElement) {
     const job = user.currentJob
     if (!job) { this.error = 'Er is geen actieve werkregistratie om te stoppen.'; return }
     const prestationId = user.currentPrestationId
-    const timestamp = new Date(`${this.dateInput.value}T${this.timeInput.value}`).getTime()
+    const manualTime = this.dateInput.closest('details')?.open
+    const timestamp = manualTime ? new Date(`${this.dateInput.value}T${this.timeInput.value}`).getTime() : Date.now()
     if (!Number.isFinite(timestamp)) { this.error = 'Kies een geldige datum en tijd.'; return }
     const requestId = crypto.randomUUID()
     this.error = ''
@@ -82,7 +82,7 @@ export class CheckoutView extends JobsMixin(LiteElement) {
       return html` <success-animation
         message=${this.queued
           ? 'Offline bewaard · synchroniseert zodra internet terug is'
-          : 'Je werkdag is afgerond'}></success-animation>`
+          : 'Werk op deze job gestopt'}></success-animation>`
     }
     if (!this.user?.currentJob) {
       return html`<error-animation
@@ -92,13 +92,12 @@ export class CheckoutView extends JobsMixin(LiteElement) {
     const activeJob = this.jobs?.[this.user.currentJob]
     return html`
       <view-header
-        title="Checkout"
-        description="Rond je actieve werksessie af."
+        title="Stop werk"
+        description="Sluit alleen je actieve job af."
         icon="arrow_upward"></view-header>
 
       <form class="form-panel" aria-busy=${this.submitting} @submit=${(event: Event) => { event.preventDefault(); void this._addCheckout() }}>
-        <h2 class="form-heading">Werkdag afronden</h2>
-        <p class="form-description">Controleer het eindmoment. Alleen onderstaande actieve sessie wordt afgesloten.</p>
+        <p class="form-description">Zonder aanpassing registreert Keepit het moment waarop je bevestigt.</p>
 
         <section
           class="active-job"
@@ -110,10 +109,13 @@ export class CheckoutView extends JobsMixin(LiteElement) {
           </div>
         </section>
 
-        <div class="session-time">
-          <label class="field">Datum<input type="date" required value=${this.date}></label>
-          <label class="field">Eindtijd<input type="time" required value=${this.time}></label>
-        </div>
+        <details class="session-time-options">
+          <summary>Tijd aanpassen</summary>
+          <div class="session-time">
+            <label class="field">Datum<input type="date" value=${this.date}></label>
+            <label class="field">Eindtijd<input type="time" value=${this.time}></label>
+          </div>
+        </details>
 
         ${this.error ? html`<p class="error" role="alert">${this.error}</p>` : ''}
         <div class="session-actions">
@@ -121,7 +123,7 @@ export class CheckoutView extends JobsMixin(LiteElement) {
         <button type="submit"
           class="primary"
           ?disabled=${this.submitting}>
-          ${this.submitting ? 'Bezig met stoppen…' : 'Stop deze job'}
+          ${this.submitting ? 'Bezig met stoppen…' : 'Stop werk'}
         </button>
         </div>
       </form>
