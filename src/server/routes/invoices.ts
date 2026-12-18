@@ -4,6 +4,7 @@ import { relative, sep } from 'node:path'
 import { invoices, invoicesStore, hours, hoursStore, companies, jobs, quotes } from '../database/database.js'
 import multer from '@koa/multer'
 import { Invoice, MaterialLine } from '../../types/index.js'
+import { hasPostalAddress } from '../../helpers/place-address.js'
 import { getBillableJobHours, linkedInvoiceHours } from '../helpers/invoice-hours.js'
 import { invoiceDuration, invoiceLaborAmount, normalizeHourlyRate, selectInvoiceHours } from '../../helpers/invoice-labor.js'
 import { requireAdmin } from '../helpers/admin-access.js'
@@ -410,6 +411,12 @@ router.post('/', requireAdmin, async (ctx, next) => {
     ctx.body = { error: 'Kies een geldige klant voor de factuur.' }
     return
   }
+  const billingAddress = companies[company].place
+  if (!hasPostalAddress(billingAddress)) {
+    ctx.status = 400
+    ctx.body = { error: 'Vul eerst het adres in op de klantenfiche. Een gps-punt volstaat niet voor een factuur.' }
+    return
+  }
   if (!Object.hasOwn(jobs, job)) {
     ctx.status = 400
     ctx.body = { error: 'Kies een bestaande job voor de factuur.' }
@@ -462,7 +469,7 @@ router.post('/', requireAdmin, async (ctx, next) => {
     hours: hoursSnapshot,
     kind: !quote && (body.kind === 'interim' || body.kind === 'final') ? body.kind : 'standard',
     status: 'draft',
-    billingCustomer: { name: companies[company].name, address: companies[company].place?.formattedAddress },
+    billingCustomer: { name: companies[company].name, address: billingAddress.formattedAddress },
     quoteId,
     ...(hourlyRate !== undefined && { hourlyRate }),
     laborAmount: hourlyRate === undefined ? fixedLabor : invoiceLaborAmount(durationMs, hourlyRate),

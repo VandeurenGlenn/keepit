@@ -25,6 +25,7 @@ router.post('/reverse', async (ctx) => {
     accuracy: Number.isFinite(Number(body.accuracy)) ? Number(body.accuracy) : undefined,
     capturedAt: Number.isFinite(Number(body.capturedAt)) ? Number(body.capturedAt) : Date.now()
   }, undefined, {
+    requireStreetAddress: true,
     region: /^[a-z]{2}$/.test(requestedCountry) ? requestedCountry : undefined,
     language: /^[a-z]{2,3}(?:-[A-Za-z]{2})?$/.test(requestedLanguage) ? requestedLanguage : undefined
   })

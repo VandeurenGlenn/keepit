@@ -6,6 +6,7 @@ import type { Place, WorkLocation } from '../../types/index.js'
 import { api } from '../api/client.js'
 import { getPlaceSearchSettings } from '../helpers/place-settings.js'
 import { LatestOperation } from '../helpers/latest-operation.js'
+import { hasPostalAddress, makeGpsPoint } from '../../helpers/place-address.js'
 
 declare const google: typeof globalThis.google
 
@@ -22,12 +23,14 @@ export class DataInput extends LiteElement {
   @property({ type: Object }) accessor place: Place
 
   @property({ type: Boolean, attribute: 'current-location' }) accessor currentLocation = false
+  @property({ type: Boolean, attribute: 'allow-gps-only' }) accessor allowGpsOnly = false
 
   @property({ type: Boolean }) accessor locating = false
 
   @property({ type: String }) accessor placeMessage = ''
   @property({ type: String }) accessor manualAddress = ''
   @property({ type: Object }) accessor gpsFallback: WorkLocation | undefined
+  @property({ type: Object }) accessor gpsCandidate: Place | undefined
 
   timeout?: ReturnType<typeof setTimeout>
   suggestions: any[] = []
@@ -70,6 +73,9 @@ export class DataInput extends LiteElement {
       .address-result small { margin-top:3px; color:var(--md-sys-color-on-surface-variant); font-size:.84rem; }
       .address-hint { margin:0; color:var(--md-sys-color-on-surface-variant); font-size:.8rem; }
       .manual-address { display:grid; gap:8px; padding:10px; border:1px solid var(--app-border); border-radius:12px; }
+      .gps-preview { overflow-wrap:anywhere; }
+      .gps-preview p { margin:0; }
+      .gps-preview button,.place-actions button { padding-block:8px; text-align:left; }
 
       md-outlined-text-field {
         width: 100%;
@@ -174,6 +180,7 @@ export class DataInput extends LiteElement {
     const signal = this.placeOperation.begin()
     this.locating = false
     this.placeMessage = ''
+    if (this.gpsCandidate) this.clearGpsChoice()
     this.renderSuggestions([])
     const input = value.trim()
     if (input.length < 3) {
@@ -246,9 +253,7 @@ export class DataInput extends LiteElement {
     if (!place?.id || !place.formattedAddress) throw new Error('Er is geen volledig adres gevonden.')
     this.place = place
     this.value = place.formattedAddress
-    this.gpsFallback = undefined
-    this.manualAddress = ''
-    this.placeMessage = ''
+    this.clearGpsChoice()
     this.renderSuggestions([])
     this.autocompleteSessionToken = undefined
     this.dispatchEvent(
@@ -260,6 +265,13 @@ export class DataInput extends LiteElement {
     )
   }
 
+  private clearGpsChoice() {
+    this.gpsFallback = undefined
+    this.gpsCandidate = undefined
+    this.manualAddress = ''
+    this.placeMessage = ''
+  }
+
   useCurrentLocation = async () => {
     if (this.locating) return
     if (!('geolocation' in navigator)) {
@@ -268,9 +280,7 @@ export class DataInput extends LiteElement {
     }
 
     this.locating = true
-    this.gpsFallback = undefined
-    this.manualAddress = ''
-    this.placeMessage = ''
+    this.clearGpsChoice()
     const signal = this.placeOperation.begin()
     clearTimeout(this.timeout)
     this.renderSuggestions([])
@@ -283,8 +293,6 @@ export class DataInput extends LiteElement {
         }, { ...options, enableHighAccuracy: false })
       })
       if (signal.aborted) return
-      const preferences = await getPlaceSearchSettings()
-      if (signal.aborted) return
       const locationValue = {
         latitude: location.coords.latitude,
         longitude: location.coords.longitude,
@@ -292,14 +300,20 @@ export class DataInput extends LiteElement {
         capturedAt: location.timestamp
       }
       this.gpsFallback = locationValue
+      const preferences = await getPlaceSearchSettings()
+      if (signal.aborted) return
       const place = await api.reverseGeocode(locationValue, { countryCode: preferences.countryCode, language: preferences.language },
       AbortSignal.any([signal, AbortSignal.timeout(12_000)]))
-      if (!signal.aborted) this.applyPlace(place)
+      if (signal.aborted) return
+      if (!hasPostalAddress(place)) throw new Error('Geen adres gevonden.')
+      this.gpsCandidate = place
     } catch (error) {
       if (signal.aborted) return
       const geolocationError = error as Partial<GeolocationPositionError> | undefined
       if (this.gpsFallback) {
-        this.placeMessage = 'Gps-locatie gevonden, maar Keepit kon er geen adres bij ophalen. Geef het adres in om de gps-locatie toch te gebruiken.'
+        this.placeMessage = this.allowGpsOnly
+          ? 'Geen adres gevonden bij je locatie. Gebruik het gps-punt als werflocatie of vul een adres in.'
+          : 'Geen adres gevonden bij je locatie. Vul het adres in of zoek het hierboven.'
       } else if (geolocationError?.code === 1) {
         this.placeMessage = 'Locatietoegang is geweigerd. Sta locatie toe in je browser of zoek het adres.'
       } else if (geolocationError?.code === 2) {
@@ -369,19 +383,33 @@ export class DataInput extends LiteElement {
                 ?disabled=${this.locating}
                 @click=${() => this.useCurrentLocation()}>
                 <custom-icon icon="my_location"></custom-icon>
-                ${this.locating ? 'Locatie bepalen…' : 'Gebruik huidige locatie'}
+                ${this.locating ? 'Locatie bepalen…' : 'Gebruik mijn locatie'}
               </button>
             </div>`
           : ''}
         ${this.type === 'place' && this.placeMessage
           ? html`<p class="place-message" role="alert">${this.placeMessage}</p>`
           : ''}
-        ${this.type === 'place' && this.gpsFallback && !this.locating ? html`<div class="manual-address">
+        ${this.type === 'place' && this.gpsCandidate && !this.locating ? html`<div class="manual-address gps-preview">
+          <p role="status"><strong>Klopt dit adres?</strong><br>${this.gpsCandidate.formattedAddress}</p>
+          <div class="place-actions">
+            <button type="button" class="current-location confirm-gps-address"
+              @click=${() => { if (this.gpsCandidate) this.applyPlace(this.gpsCandidate) }}>Adres bevestigen</button>
+            <button type="button" class="current-location cancel-gps-address"
+              @click=${() => this.clearGpsChoice()}>Annuleren</button>
+          </div>
+        </div>` : ''}
+        ${this.type === 'place' && this.gpsFallback && !this.gpsCandidate && !this.locating ? html`<div class="manual-address gps-preview">
+          ${this.allowGpsOnly ? html`<div class="place-actions">
+            <button type="button" class="current-location use-gps-point" @click=${() => {
+              if (this.gpsFallback) this.applyPlace(makeGpsPoint(this.gpsFallback))
+            }}>Gps-punt gebruiken als werflocatie</button>
+          </div>` : ''}
           <label class="select-field">Adres bij je gps-locatie
             <input autocomplete="street-address" placeholder="Straat, huisnummer en gemeente" .value=${this.manualAddress}
               @input=${(event: Event) => { this.manualAddress = (event.target as HTMLInputElement).value }}>
           </label>
-          <button type="button" class="current-location" ?disabled=${this.manualAddress.trim().length < 5}
+          <button type="button" class="current-location confirm-manual-address" ?disabled=${this.manualAddress.trim().length < 5}
             @click=${() => this.saveGpsAddress()}>Gebruik dit adres met gps</button>
         </div>` : ''}
         ${this.type === 'place' && this.place?.formattedAddress

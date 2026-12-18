@@ -12,12 +12,14 @@ export type GoogleGeocodeResponse = {
 
 export const geocodeResponseToPlace = (
   data: GoogleGeocodeResponse,
-  location: WorkLocation
+  location: WorkLocation,
+  requireStreetAddress = false
 ): Place | undefined => {
   if (data.status !== 'OK' || !Array.isArray(data.results)) return undefined
   const results = data.results.filter((item) => item?.place_id?.trim() && item.formatted_address?.trim())
   const result = results.find(item => item.types?.includes('street_address')) ||
-    results.find(item => item.address_components?.some(component => component.types?.includes('street_number'))) || results[0]
+    results.find(item => item.address_components?.some(component => component.types?.includes('street_number'))) ||
+    (requireStreetAddress ? undefined : results[0])
   if (!result) return undefined
 
   const component = (type: string) =>

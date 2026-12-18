@@ -49,7 +49,7 @@ test('planning, registratie en administratie op een aparte databank', async (t) 
   const planningNotifications = await import('../server/helpers/planning-notifications.ts')
   clearNotifications = planningNotifications.clearScheduledPlanningNotifications
 
-  const routes = await Promise.all(['planning', 'job', 'hours', 'quotes', 'invoice', 'invoices'].map(async (name) =>
+  const routes = await Promise.all(['planning', 'job', 'jobs', 'companies', 'hours', 'quotes', 'invoice', 'invoices'].map(async (name) =>
     (await import(`../server/routes/${name}.ts`)).default
   ))
   const request = async (method, path, body, actor = 'admin', query = {}) => {
@@ -69,6 +69,31 @@ test('planning, registratie en administratie op een aparte databank', async (t) 
   db.users.admin = { name: 'Beheerder', roles: ['admin'], preferences: { planningEmailNotifications: false } }
   db.users.worker = { name: 'Medewerker', roles: ['user'], preferences: { planningEmailNotifications: false } }
   db.users.other = { name: 'Andere medewerker', roles: ['user'], preferences: { planningEmailNotifications: false } }
+
+  await t.test('gps-punt is geldig voor een werf, maar niet als klant- of factuuradres', async () => {
+    const gps = { id: 'gps-point:50, 4', location: { latitude: 50, longitude: 4 } }
+    const invalid = { ...gps, location: { latitude: 91, longitude: 4 } }
+    assert.equal((await request('POST', '/api/jobs', { name: 'Werf zonder adres', place: invalid })).status, 400)
+    const created = await request('POST', '/api/jobs', { name: 'Werf zonder adres', place: gps })
+    assert.equal(created.status, 201)
+    assert.deepEqual(created.body.content.place.location, gps.location)
+    assert.match(created.body.content.place.formattedAddress, /^Gps-punt/)
+    const jobPath = '/api/job/' + created.body.uuid
+    assert.equal((await request('PATCH', jobPath, { place: invalid })).status, 400)
+    const moved = { ...gps, location: { latitude: 51, longitude: 4 } }
+    assert.equal((await request('PATCH', jobPath, { place: moved })).status, 200)
+    assert.deepEqual(db.jobs[created.body.uuid].place.location, moved.location)
+    assert.equal((await request('POST', '/api/companies', { name: 'Klant', place: created.body.content.place })).status, 400)
+    assert.equal((await request('PATCH', '/api/companies/customer', { place: created.body.content.place })).status, 400)
+    db.companies.noAddress = { ...db.companies.customer, place: undefined }
+    const invoice = { name: 'Factuur', description: 'Werk', invoiceImages: [], company: 'noAddress', job: created.body.uuid, user: 'admin' }
+    const noAddress = await request('POST', '/api/invoices', invoice)
+    assert.equal(noAddress.status, 400)
+    assert.match(noAddress.body.error, /adres.*klantenfiche/)
+    db.companies.noAddress.place = created.body.content.place
+    assert.equal((await request('POST', '/api/invoices', invoice)).status, 400)
+    delete db.companies.noAddress
+  })
 
   await t.test('medewerker kan eigen werktijd zien, maar geen financiële gegevens of werkuren van collega’s', async () => {
     for (const path of ['/api/invoices', '/api/quotes', '/api/invoice/a', '/api/invoice/a/attachment/0', '/api/invoices/billable/job']) {

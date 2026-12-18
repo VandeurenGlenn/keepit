@@ -101,7 +101,7 @@ export type InvoiceHourSelection = {
 }
 
 export type Place = {
-  id: string // google place id
+  id: string // Google place ID, or a Keepit ID for locations saved from GPS
   displayName: string
   formattedAddress: string
   location?: {

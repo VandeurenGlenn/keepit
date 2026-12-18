@@ -81,7 +81,7 @@ const server = createServer(async (req, res) => {
     if (path === '/api/users/me/preferences') return json(200, await body())
     if (path === '/api/places/reverse') {
       const { latitude, longitude } = await body()
-      if (++reverseRequests === 1) return json(502, { error: 'Geen adres beschikbaar' })
+      if ([1, 4].includes(++reverseRequests)) return json(502, { error: 'Geen adres beschikbaar' })
       return json(200, { content: { id: 'geo', displayName: 'Teststraat 1',
         formattedAddress: 'Teststraat 1, 3290 Diest, België', location: { latitude, longitude } } })
     }
@@ -274,7 +274,7 @@ try {
       'Facturatiecheck toont de verwachte totalen en waarschuwingen niet')
     dossier.remove()
 
-    const addressField = attach('data-input', { type: 'place', currentLocation: true })
+    const addressField = attach('data-input', { type: 'place', currentLocation: true, allowGpsOnly: true })
     const originalGoogle = window.google
     const locationLookup = navigator.geolocation.getCurrentPosition
     navigator.geolocation.getCurrentPosition = resolve => resolve({ coords: { latitude: 50.98, longitude: 5.05, accuracy: 18 }, timestamp: Date.now() })
@@ -295,20 +295,40 @@ try {
     suggestion.click()
     await until(() => addressField.place?.id === 'suggestion', 'Adresvoorstel wordt niet geselecteerd')
     addressRoot.querySelector('.current-location').click()
-    const textAddress = await until(() => addressRoot.querySelector('.manual-address input'), 'Gps zonder adres biedt geen handmatige invulling')
+    const gpsPoint = await until(() => addressRoot.querySelector('.use-gps-point'), 'Gps zonder adres ontbreekt voor een werf')
+    check(addressField.place?.id === 'suggestion', 'Gps wordt toegepast zonder bevestiging')
+    gpsPoint.click()
+    await until(() => addressField.place?.id.startsWith('gps-point:'), 'Gps-punt wordt niet geselecteerd')
+    check(addressField.place.location.latitude === 50.98, 'Gps-punt verliest zijn coördinaten')
+    addressRoot.querySelector('.current-location').click()
+    await until(() => addressRoot.querySelector('.confirm-gps-address'), 'Adres bij gps kan niet bevestigd worden')
+    check(addressRoot.querySelector('.gps-preview').textContent.includes('Teststraat 1') &&
+      addressField.place?.id.startsWith('gps-point:'), 'Adres moet getoond worden zonder de bestaande locatie te wijzigen')
+    addressRoot.querySelector('.cancel-gps-address').click()
+    await until(() => !addressRoot.querySelector('.confirm-gps-address'), 'Adresvoorstel blijft open na annuleren')
+    check(addressField.place?.id.startsWith('gps-point:'), 'Annuleren wijzigt de bestaande locatie')
+    addressRoot.querySelector('.current-location').click()
+    const confirmAddress = await until(() => addressRoot.querySelector('.confirm-gps-address'), 'Adresvoorstel ontbreekt na opnieuw proberen')
+    confirmAddress.click()
+    await until(() => addressField.place?.id === 'geo', 'Huidige locatie selecteert het bevestigde adres niet')
+
+    const customerAddress = attach('data-input', { type: 'place', currentLocation: true })
+    const customerAddressRoot = customerAddress.shadowRoot
+    customerAddressRoot.querySelector('.current-location').click()
+    const textAddress = await until(() => customerAddressRoot.querySelector('.manual-address input'), 'Gps zonder adres biedt geen handmatige invulling')
+    check(!customerAddressRoot.querySelector('.use-gps-point'), 'Een klant mag geen gps-punt als adres bewaren')
     inputAddress(textAddress, 'Teststraat 1, 3290 Diest')
     const useGps = await until(() => {
-      const button = addressRoot.querySelector('.manual-address button')
+      const button = customerAddressRoot.querySelector('.confirm-manual-address')
       return button && !button.disabled && button
     }, 'Handmatig gps-adres kan niet bevestigd worden')
     useGps.click()
-    await until(() => addressField.place?.id.startsWith('gps:'), 'Gps-coördinaten worden niet behouden')
-    check(addressField.place.location.latitude === 50.98, 'Gps-coördinaten ontbreken bij het handmatige adres')
-    addressRoot.querySelector('.current-location').click()
-    await until(() => addressField.place?.id === 'geo', 'Huidige locatie selecteert het bevestigde adres niet')
+    await until(() => customerAddress.place?.id.startsWith('gps:'), 'Gps-coördinaten worden niet behouden')
+    check(customerAddress.place.location.latitude === 50.98, 'Gps-coördinaten ontbreken bij het handmatige adres')
     navigator.geolocation.getCurrentPosition = locationLookup
     window.google = originalGoogle
     addressField.remove()
+    customerAddress.remove()
 
     // Let the real app initialize the local queue for an account on the fixture server.
     const key = 'keepit.offlineActions.test-worker'

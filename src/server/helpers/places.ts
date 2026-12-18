@@ -24,7 +24,7 @@ const getApiKey = async (): Promise<string | undefined> => {
 export const reverseGeocodeAddress = async (
   location: WorkLocation,
   apiKeyOverride?: string,
-  preferences: { language?: string; region?: string } = {}
+  preferences: { language?: string; region?: string; requireStreetAddress?: boolean } = {}
 ): Promise<Place | undefined> => {
   const apiKey = process.env.KEEPIT_GOOGLE_GEOCODING_API_KEY || config.google?.geocodingApiKey ||
     apiKeyOverride || (await getApiKey())
@@ -52,7 +52,7 @@ export const reverseGeocodeAddress = async (
       const code = typeof data.status === 'string' && /^[A-Z_]{1,40}$/.test(data.status) ? data.status : 'INVALID_RESPONSE'
       console.warn(`[places] Google Geocoding returned ${code}`)
     }
-    return geocodeResponseToPlace(data, location)
+    return geocodeResponseToPlace(data, location, preferences.requireStreetAddress)
   } catch (error) {
     console.warn(error instanceof Error && error.name === 'TimeoutError'
       ? '[places] Google Geocoding timed out'

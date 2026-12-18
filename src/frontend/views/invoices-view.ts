@@ -9,6 +9,7 @@ import { CompaniesMixin } from '../mixins/companies.js'
 import { Invoice, InvoiceHourSelection, Job, MaterialLine, Prestation, User } from './../../types/index.js'
 import { ChipField } from './../elements/chip/field.js'
 import { api } from '../api/client.js'
+import { hasPostalAddress } from '../../helpers/place-address.js'
 import { allocateMaterialDiscount, type MaterialDiscountContext } from '../../helpers/material-discount.js'
 import { billablePrestationDuration, invoiceHoursWithoutLabor, invoiceLaborAmount, millisecondsPerHour, parseHourlyRate } from '../../helpers/invoice-labor.js'
 import mimes from 'mime'
@@ -947,6 +948,9 @@ export class InvoicesView extends JobsMixin(CompaniesMixin(LiteElement)) {
     if (!selectedJob) return showToast('Kies een job voor deze factuur.')
     if (!this.notes) this.notes = 'Geen notities'
     if (!selectedCompany) return showToast('Kies een klant.')
+    if (!hasPostalAddress(companies[selectedCompany]?.place)) {
+      return showToast('Vul eerst het factuuradres in op de klantenfiche.')
+    }
     const hourSelection = this.selectedHours
     const hasBillableHours = hourSelection.length > 0
     const hourlyRate = hasBillableHours ? parseHourlyRate(this.hourlyRateDraft) : undefined

@@ -2,6 +2,7 @@ import { Router } from '@koa/router'
 import { companies, companiesStore, invoices, jobs } from '../database/database.js'
 import { companyLinks } from '../helpers/business-links.js'
 import { Company, Place } from '../../types/index.js'
+import { hasPostalAddress } from '../../helpers/place-address.js'
 
 type CreateCompanyBody = {
   name?: string
@@ -27,7 +28,7 @@ router.post('/', async (ctx) => {
   const { description, logo, place } = body
   const name = typeof body.name === 'string' ? body.name.trim() : ''
 
-  if (!name || !place?.id || !place.formattedAddress) {
+  if (!name || !hasPostalAddress(place)) {
     ctx.status = 400
     ctx.body = { error: 'Vul een naam in en kies een geldig adres.' }
     return
@@ -66,9 +67,9 @@ router.patch('/:uuid', async (ctx) => {
   }
 
   const body = (ctx.request.body || {}) as Partial<CreateCompanyBody>
-  if (body.place && (!body.place.id || !body.place.formattedAddress)) {
+  if ('place' in body && !hasPostalAddress(body.place)) {
     ctx.status = 400
-    ctx.body = { error: 'Kies een geldig adres uit de zoekresultaten.' }
+    ctx.body = { error: 'Vul een geldig adres in. Alleen een gps-punt is niet voldoende.' }
     return
   }
   const relationshipType =

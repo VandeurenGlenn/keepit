@@ -44,3 +44,12 @@ test('een volledig straatadres krijgt voorrang boven een ruwe locatie of onvolle
   ] }, location)
   assert.strictEqual(address?.id, 'street')
 })
+
+test('een gemeente of postcode is geen adres om te bevestigen', () => {
+  const location = { latitude: 51, longitude: 4, capturedAt: 0 }
+  const result = { status: 'OK', results: [
+    { place_id: 'area', formatted_address: '1933 Zaventem, België', types: ['postal_code'] }
+  ] }
+  assert.equal(geocodeResponseToPlace(result, location, true), undefined)
+  assert.equal(geocodeResponseToPlace(result, location)?.id, 'area')
+})

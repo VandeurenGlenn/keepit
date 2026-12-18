@@ -10,6 +10,8 @@ import { requireAdmin } from '../helpers/admin-access.js'
 import { jobBillingReview } from '../helpers/job-billing-review.js'
 import { getBillableJobHours, linkedInvoiceHours } from '../helpers/invoice-hours.js'
 import { otherJobInvoices } from '../helpers/billable-materials.js'
+import type { Place } from '../../types/index.js'
+import { isGpsPoint, isValidJobPlace, makeGpsPoint } from '../../helpers/place-address.js'
 
 const router = new Router({
   prefix: '/api/job'
@@ -182,12 +184,13 @@ router.patch('/:uuid', async (ctx) => {
   }
   if (updates.status === 'active') updates.archivedAt = undefined
   if ('place' in updates) {
-    const place = updates.place as { id?: unknown; formattedAddress?: unknown } | undefined
-    if (!place?.id || !place.formattedAddress) {
+    const place = updates.place as Place | undefined
+    if (!isValidJobPlace(place)) {
       ctx.status = 400
-      ctx.body = { error: 'Kies een geldig werfadres uit de zoekresultaten.' }
+      ctx.body = { error: 'Kies een geldig werfadres of een gps-punt.' }
       return
     }
+    if (isGpsPoint(place)) updates.place = makeGpsPoint(place.location!)
   }
   if ('customerId' in updates) {
     const customerId = String(updates.customerId || '').trim()

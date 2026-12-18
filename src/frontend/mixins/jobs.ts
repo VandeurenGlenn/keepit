@@ -50,11 +50,12 @@ export const JobsMixin = (base: typeof LiteElement) =>
       },
       {
         name: 'Werflocatie',
-        description: 'Zoek het adres waar het werk uitgevoerd wordt.',
+        description: 'Zoek het werfadres of gebruik je huidige locatie.',
         template: html`
           <data-input
             label="place"
             current-location
+            allow-gps-only
             type="place"></data-input>
         `,
 

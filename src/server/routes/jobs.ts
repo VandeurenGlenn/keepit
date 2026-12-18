@@ -3,6 +3,7 @@ import { companies, hours, jobs, jobsStore, planning } from './../database/datab
 import { Place } from '../../types/index.js'
 import { hasRole } from '../helpers/roles.js'
 import { jobArchiveBlockers } from '../helpers/business-links.js'
+import { isGpsPoint, isValidJobPlace, makeGpsPoint } from '../../helpers/place-address.js'
 
 const router = new Router({
   prefix: '/api/jobs'
@@ -27,9 +28,9 @@ router.post('/', async (ctx) => {
   const { name, description, place } = body
   const customerId = String(body.customerId || '').trim()
 
-  if (!name || !place) {
+  if (!name || !isValidJobPlace(place)) {
     ctx.status = 400
-    ctx.body = { error: 'Missing required fields' }
+    ctx.body = { error: 'Vul een naam in en kies een werfadres of een gps-punt.' }
     return
   }
   if (customerId && (!Object.hasOwn(companies, customerId) || companies[customerId].relationshipType === 'supplier')) {
@@ -45,7 +46,7 @@ router.post('/', async (ctx) => {
     description: description || '',
     hours: {},
     materials: [],
-    place,
+    place: isGpsPoint(place) ? makeGpsPoint(place.location!) : place,
     ...(customerId ? { customerId } : {}),
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString()

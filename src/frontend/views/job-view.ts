@@ -2749,6 +2749,7 @@ export class JobView extends LiteElement {
                   label="place"
                   type="place"
                   current-location
+                  allow-gps-only
                   .value=${this.detailPlaceValue}
                   .place=${this.detailPlace}
                   @data-input-changed=${(event: CustomEvent) => {
