@@ -11,8 +11,11 @@ worker.addEventListener('install', (event) => {
       throw new Error('Keepit-startpagina of thema niet beschikbaar')
     }
     await Promise.all([cache.put('/', page), cache.put(themeUrl.href, theme)])
-    await worker.skipWaiting()
   }))
+})
+
+worker.addEventListener('message', (event) => {
+  if (event.data?.type === 'keepit-activate-update') event.waitUntil(worker.skipWaiting())
 })
 
 worker.addEventListener('activate', (event) => {

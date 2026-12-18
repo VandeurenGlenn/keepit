@@ -7,6 +7,7 @@ import { cssModules } from 'rollup-plugin-css-modules'
 import terser from '@rollup/plugin-terser'
 import template from 'rollup-plugin-html-literals'
 import sharp from 'sharp'
+import { createHash } from 'node:crypto'
 
 const isProduction = process.env.NODE_ENV === 'production'
 
@@ -83,6 +84,23 @@ const rollupCleanupPreviousBuild = ({ dir, keepExtensions = [] }) => {
   }
 }
 
+const versionServiceWorker = () => ({
+  name: 'keepit-version-service-worker',
+  async generateBundle(_, bundle) {
+    const worker = bundle['service-worker.js']
+    if (worker?.type !== 'chunk') return
+    const hash = createHash('sha256')
+    for (const name of Object.keys(bundle).sort()) {
+      const file = bundle[name]
+      hash.update(name).update(file.type === 'chunk' ? file.code : file.source)
+    }
+    for (const name of ['src/frontend/index.html', 'src/assets/keepit-theme.css', 'src/assets/keepit.webmanifest', 'src/assets/keepit-icon.svg']) {
+      hash.update(await readFile(name))
+    }
+    worker.code += `\n// Keepit release: ${hash.digest('hex')}\n`
+  }
+})
+
 export default [
   {
     input: ['src/frontend/shell.ts', 'src/frontend/service-worker.ts', ...views],
@@ -99,7 +117,8 @@ export default [
       nodeResolve(),
       typescript(),
       terser(),
-      materialSymbols({ placeholderPrefix: 'symbol' })
+      materialSymbols({ placeholderPrefix: 'symbol' }),
+      versionServiceWorker()
     ]
   },
   {

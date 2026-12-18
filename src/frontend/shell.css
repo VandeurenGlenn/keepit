@@ -640,6 +640,8 @@ flex-container {
 .appearance-control select:focus-visible { outline: 2px solid var(--app-accent-label); outline-offset: 2px; }
 :host([is-narrow]) .appearance-control select { min-height: 44px; }
 .app-toast button { color: inherit; }
+.app-update { width:max-content; box-sizing:border-box; }
+.app-update + .app-toast { bottom:86px; }
 .offline-status { background: var(--app-warning-soft); color: var(--app-warning); border-color: var(--app-border); }
 
 .drawer-profile {
@@ -696,6 +698,8 @@ flex-container {
   .menu-toggle { display:none; }
 
   .global-search-trigger span,.global-search-trigger kbd,.offline-label{display:none}.global-search-trigger{width:40px;padding:0;justify-content:center}.app-toast{bottom:86px}
+  .app-update { bottom:calc(76px + env(safe-area-inset-bottom)); }
+  .app-update + .app-toast { bottom:calc(145px + env(safe-area-inset-bottom)); }
   .offline-status { min-height:40px; box-sizing:border-box; white-space:nowrap; }
   /* The nav gets its own row. Main and nested scroll areas end above it,
      even when the safe area or the height of the nav changes. */

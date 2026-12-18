@@ -63,6 +63,15 @@ export class AppShell extends LiteElement {
   @property({ type: Number }) accessor syncPending = 0
   @property({ type: Object }) accessor toast: {message:string;actionLabel?:string;action?:()=>void}|undefined
   @property({ type: Object }) accessor confirmation: ConfirmationRequest | undefined
+  @property({ type: Boolean }) accessor updateAvailable = false
+  @property({ type: Boolean }) accessor applyingUpdate = false
+  @property({ type: String }) accessor updateMessage = ''
+  private updateRegistration?: ServiceWorkerRegistration
+  private updateCheckTimer?: ReturnType<typeof setInterval>
+  private updateActivationTimer?: ReturnType<typeof setTimeout>
+  private lastUpdateCheck = 0
+  private appControllerChanged = false
+  private updateListeners?: AbortController
 
   googleScriptLoaded = false
   googleScriptPromise: Promise<void> | null = null
@@ -121,11 +130,80 @@ export class AppShell extends LiteElement {
   registerServiceWorker() {
     if (!this.serviceWorkerRegistered && 'serviceWorker' in navigator) {
       this.serviceWorkerRegistered = true
-      void navigator.serviceWorker.register('/service-worker.js').catch((error) => {
+      const { signal } = this.updateListeners = new AbortController()
+      void navigator.serviceWorker.register('/service-worker.js', { updateViaCache: 'none' }).then((registration) => {
+        if (signal.aborted) return
+        this.updateRegistration = registration
+        let controller = navigator.serviceWorker.controller
+        const listenForUpdate = () => {
+          if (registration.waiting && (controller || registration.active)) this.updateAvailable = true
+        }
+        const watchInstall = () => registration.installing?.addEventListener('statechange', listenForUpdate, { signal })
+        registration.addEventListener('updatefound', watchInstall, { signal })
+        watchInstall()
+        listenForUpdate()
+        navigator.serviceWorker.addEventListener('controllerchange', () => {
+          const previous = controller
+          controller = navigator.serviceWorker.controller
+          if (!previous || !controller || previous === controller) return
+          this.appControllerChanged = true
+          this.updateAvailable = true
+          if (this.applyingUpdate) {
+            clearTimeout(this.updateActivationTimer)
+            if (!hasUnsavedChanges()) location.reload()
+            else {
+              this.applyingUpdate = false
+              this.updateMessage = 'Sla je wijzigingen op voor je herlaadt.'
+            }
+          }
+        }, { signal })
+        const check = () => {
+          if (!this.isConnected || document.visibilityState === 'hidden' || !navigator.onLine ||
+              Date.now() - this.lastUpdateCheck < 15_000) return
+          this.lastUpdateCheck = Date.now()
+          void registration.update().catch(() => undefined)
+        }
+        window.addEventListener('focus', check, { signal })
+        window.addEventListener('online', check, { signal })
+        document.addEventListener('visibilitychange', check, { signal })
+        this.updateCheckTimer = setInterval(check, 60_000)
+        check()
+      }).catch((error) => {
+        if (signal.aborted) return
         this.serviceWorkerRegistered = false
         console.warn('Service worker registration failed', error)
       })
     }
+  }
+
+  disconnectedCallback() {
+    this.updateListeners?.abort()
+    clearInterval(this.updateCheckTimer)
+    clearTimeout(this.updateActivationTimer)
+    this.serviceWorkerRegistered = false
+    this.applyingUpdate = false
+    super.disconnectedCallback()
+  }
+
+  applyAppUpdate() {
+    if (this.applyingUpdate) return
+    if (hasUnsavedChanges()) {
+      this.updateMessage = 'Sla je wijzigingen op voor je herlaadt.'
+      return
+    }
+    if (this.appControllerChanged) { location.reload(); return }
+    const pending = this.updateRegistration?.waiting
+    if (!pending) {
+      this.updateMessage = 'De update wordt nog klaargemaakt. Probeer zo opnieuw.'
+      return
+    }
+    this.applyingUpdate = true
+    this.updateMessage = ''
+    this.updateActivationTimer = setTimeout(() => {
+      this.applyingUpdate = false
+      this.updateMessage = 'De update is nog niet overgenomen. Probeer opnieuw.'
+    }, 12_000)
+    pending.postMessage({ type: 'keepit-activate-update' })
   }
 
   syncTimelineTracker() {
@@ -1076,6 +1154,12 @@ export class AppShell extends LiteElement {
       <!-- @build-info -->
       ${icons}
       ${showWorkspace ? html`<global-search .enabled=${true}></global-search>` : ''}
+      ${this.updateAvailable ? html`<section class="app-toast app-update" aria-label="Keepit-update">
+        <span role="status">${this.updateMessage || 'Er is een nieuwe versie van Keepit.'}</span>
+        <button type="button" ?disabled=${this.applyingUpdate} @click=${() => this.applyAppUpdate()}>
+          ${this.applyingUpdate ? 'Bezig…' : 'Herladen'}
+        </button>
+      </section>` : ''}
       ${this.toast?html`<section class="app-toast" role="status"><span>${this.toast.message}</span>${this.toast.action?html`<button @click=${async()=>{await this.toast?.action?.();this.toast=undefined}}>${this.toast.actionLabel||'Ongedaan maken'}</button>`:''}<button class="toast-close" aria-label="Melding sluiten" @click=${()=>this.toast=undefined}><custom-icon icon="close"></custom-icon></button></section>`:''}
       ${this.confirmation?html`<div class="confirm-layer" @keydown=${(event:KeyboardEvent)=>this.handleConfirmationKeydown(event)}><button class="confirm-backdrop" aria-label="Annuleren" tabindex="-1" @click=${()=>this.resolveConfirmation(false)}></button><section class="confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message"><span class="confirm-icon"><custom-icon icon="warning"></custom-icon></span><div class="confirm-copy"><h2 id="confirm-title">${this.confirmation.title}</h2><p id="confirm-message">${this.confirmation.message}</p></div><div class="confirm-actions"><button class="confirm-cancel" @click=${()=>this.resolveConfirmation(false)}>${this.confirmation.cancelLabel||'Annuleren'}</button><button class="confirm-primary" @click=${()=>this.resolveConfirmation(true)}>${this.confirmation.confirmLabel||'Verwijderen'}</button></div></section></div>`:''}
       ${showWorkspace && this.appNotification

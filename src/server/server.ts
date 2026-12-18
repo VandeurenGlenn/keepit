@@ -56,6 +56,10 @@ api.use(
   })
 )
 // static files server
+api.use(async (ctx, next) => {
+  if (['/', '/index.html', '/service-worker.js'].includes(ctx.path)) ctx.set('Cache-Control', 'no-cache')
+  await next()
+})
 api.use(statickoa(publicRoot))
 
 // A missing production frontend used to fall through to authentication and

@@ -16,6 +16,7 @@ const builtIndex = await readFile(new URL('index.html', web), 'utf8')
 const installMetadata = builtIndex.match(/<(?:meta\s+name="viewport"|link\s+rel="(?:manifest|apple-touch-icon|icon)")[^>]*>/g)?.join('') || ''
 const profile = await mkdtemp(join(tmpdir(), 'keepit-browser-'))
 const posts = []
+let workerRevision = 1
 const now = new Date().toISOString()
 let job = { name: 'Testwerf', createdAt: now, updatedAt: now, place: { formattedAddress: 'Teststraat 1' },
   notes: [{ text: 'Sleutel ligt klaar' }], materials: [{ name: 'Kabel', quantity: 10, unit: 'stuk' }] }
@@ -50,6 +51,13 @@ const server = createServer(async (req, res) => {
     if (path === '/assets/keepit-icon.svg') {
       return res.writeHead(200, { 'Content-Type': 'image/svg+xml' }).end(await readFile(new URL(path.slice(1), web)))
     }
+    if (path === '/assets/keepit-theme.css') return res.writeHead(200, { 'Content-Type': 'text/css' }).end('/* fixture */')
+    if (path === '/fixture/worker-update' && req.method === 'POST') {
+      workerRevision++
+      return res.writeHead(204).end()
+    }
+    if (path === '/service-worker.js') return res.writeHead(200, { 'Content-Type': 'text/javascript', 'Cache-Control': 'no-cache' })
+      .end((await readFile(new URL('service-worker.js', web), 'utf8')) + `\n// fixture revision ${workerRevision}\n`)
     if (path === '/api/planning') {
       if (req.method === 'GET') {
         const from = Date.parse(searchParams.get('from'))
@@ -328,6 +336,42 @@ try {
     return getComputedStyle(root.querySelector('.screen')).display === 'none' &&
       getComputedStyle(root.querySelector('.customer-document')).display !== 'none'
   }), true, 'De printweergave toont enkel het klantdocument')
+  await page('Emulation.setEmulatedMedia', { media: 'screen' })
+  const beforeReload = await run(async () => {
+    const until = async (condition, message) => {
+      for (let i = 0; i < 120; i++) {
+        if (condition()) return
+        await new Promise(resolve => setTimeout(resolve, 25))
+      }
+      throw new Error(message)
+    }
+    const shell = document.createElement('app-shell')
+    document.querySelector('main').append(shell)
+    const registration = await navigator.serviceWorker.ready
+    await until(() => navigator.serviceWorker.controller, 'Eerste service worker activeert niet')
+    if (shell.shadowRoot.querySelector('.app-update')) throw new Error('Toont ten onrechte een update bij eerste installatie')
+    await fetch('/fixture/worker-update', { method: 'POST' })
+    await registration.update()
+    await until(() => registration.waiting && shell.shadowRoot.querySelector('.app-update'), 'Er verschijnt geen toast voor de wachtende update')
+    const invoice = document.querySelector('invoice-view')
+    const original = invoice.name
+    invoice.name = 'Niet opgeslagen'
+    await until(() => invoice.shadowRoot.querySelector('.dirty'), 'Testwijziging is niet gemarkeerd')
+    shell.shadowRoot.querySelector('.app-update button').click()
+    await until(() => shell.shadowRoot.querySelector('.app-update').textContent.includes('wijzigingen op'), 'Waarschuwing vóór herladen ontbreekt')
+    if (!registration.waiting) throw new Error('De update werd toegepast met open wijzigingen')
+    invoice.name = original
+    await until(() => !invoice.shadowRoot.querySelector('.dirty'), 'Testwijziging is niet gewist')
+    const openedAt = performance.timeOrigin
+    setTimeout(() => shell.shadowRoot.querySelector('.app-update button').click(), 50)
+    return openedAt
+  })
+  for (let i = 0; i < 100; i++) {
+    const activeSince = await run(() => performance.timeOrigin).catch(() => 0)
+    if (activeSince > beforeReload) break
+    if (i === 99) throw new Error('Herladen na activering van de update is niet gebeurd')
+    await new Promise(resolve => setTimeout(resolve, 30))
+  }
   console.log('Browser: Keepit-appmanifest, iconen, mobiele viewport en bestaande werkflows geslaagd.')
 } finally {
   if (chrome?.pid && chrome.exitCode === null && chrome.signalCode === null) {
