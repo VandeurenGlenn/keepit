@@ -1234,6 +1234,7 @@ export class AppShell extends LiteElement {
             </aside>`
         : ''}
 
+      <div class="workspace-frame">
       ${showWorkspace ? html`<nav class="mobile-bottom-nav" aria-label="Snelle navigatie" ?inert=${this.isNarrow && this.isMenuOpen}>
         ${this.navLink('home', 'home', 'Home')}
         ${this.navLink('jobs', 'work', 'Jobs', 'job')}
@@ -1259,6 +1260,7 @@ export class AppShell extends LiteElement {
           : ''}
         <flex-container> ${this.renderSelectedView()} </flex-container>
       </main>
+      </div>
     `
   }
 }

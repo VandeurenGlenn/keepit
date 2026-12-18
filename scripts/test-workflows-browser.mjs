@@ -12,6 +12,8 @@ const web = new URL('../www/', import.meta.url)
 const browser = process.env.KEEPIT_TEST_CHROME || (process.platform === 'darwin'
   ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'chromium')
 await access(new URL('shell.js', web))
+const builtIndex = await readFile(new URL('index.html', web), 'utf8')
+const installMetadata = builtIndex.match(/<(?:meta\s+name="viewport"|link\s+rel="(?:manifest|apple-touch-icon)")[^>]*>/g)?.join('') || ''
 const profile = await mkdtemp(join(tmpdir(), 'keepit-browser-'))
 const posts = []
 const now = new Date().toISOString()
@@ -40,7 +42,11 @@ const server = createServer(async (req, res) => {
     if (path === '/') return res.writeHead(200, {
       'Content-Type': 'text/html',
       'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
-    }).end('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><main></main>')
+    }).end(`<!doctype html>${installMetadata}<style>body{margin:0}app-shell{height:100dvh}</style><main></main>`)
+    if (/^\/assets\/keepit\.(?:webmanifest)$/.test(path) || /^\/assets\/keepit-icon-(180|192|512)\.png$/.test(path)) {
+      return res.writeHead(200, { 'Content-Type': path.endsWith('.png') ? 'image/png' : 'application/manifest+json' })
+        .end(await readFile(new URL(path.slice(1), web)))
+    }
     if (path === '/api/planning') {
       if (req.method === 'GET') {
         const from = Date.parse(searchParams.get('from'))
@@ -55,6 +61,12 @@ const server = createServer(async (req, res) => {
     if (path === '/api/users/test-worker') return json(200, { id: 'test-worker', name: 'Medewerker', roles: ['user'] })
     if (path === '/api/notifications') return json(200, [])
     if (path === '/api/jobs') return json(200, { job, closed: { name: 'Oude job' } })
+    if (path === '/api/shop/products') {
+      const offset = Number(searchParams.get('offset')) || 0
+      const limit = Number(searchParams.get('limit')) || 12
+      const products = Array.from({ length: 60 }, (_, i) => ({ id: `product-${i}`, name: `Product ${i + 1}`, price: 12, source: 'alelek' }))
+      return json(200, { total: products.length, products: products.slice(offset, offset + limit) })
+    }
     if (path === '/api/job/job/billing-review') return json(200, {
       hours: { registeredMs: 7_200_000, invoicedMs: 3_600_000, remainingMs: 3_600_000, openCount: 0 },
       materials: { remainingCount: 1, remainingNet: 35 },
@@ -146,6 +158,22 @@ try {
       document.querySelector('main').append(node)
       return node
     }
+    const manifestLink = document.querySelector('link[rel="manifest"]')
+    check(manifestLink, 'App-manifest ontbreekt in de productie-HTML')
+    const manifestResponse = await fetch(manifestLink.href)
+    check(manifestResponse.ok, 'App-manifest is niet bereikbaar')
+    const manifest = await manifestResponse.json()
+    check(manifest.display === 'standalone' && manifest.start_url === '/', 'Keepit moet als zelfstandige app openen')
+    const imageSize = async (url, size) => {
+      const icon = new Image()
+      icon.src = url
+      await icon.decode()
+      check(icon.naturalWidth === size && icon.naturalHeight === size, `Verkeerde app-icoongrootte: ${size}`)
+    }
+    for (const size of [192, 512]) await imageSize(manifest.icons.find(icon => icon.sizes === `${size}x${size}`).src, size)
+    await imageSize(document.querySelector('link[rel="apple-touch-icon"]').href, 180)
+    const viewport = document.querySelector('meta[name="viewport"]').content
+    check(viewport.includes('user-scalable=no') && viewport.includes('maximum-scale=1.0'), 'Mobiele zoom staat niet uit in de productie-HTML')
     const select = (el, value) => { el.value = value; el.dispatchEvent(new Event('change', { bubbles: true })) }
     const find = (root, name) => [...root.querySelectorAll('button')].find((item) => item.textContent.trim() === name)
     let planningWarnings = 0
@@ -244,6 +272,29 @@ try {
       return entries.length === 2 && entries.every((item) => item.parked)
     },
       'De start en stop moeten samen apart, terwijl de volgende registratie synchroniseert')
+    const nav = shell.shadowRoot.querySelector('.mobile-bottom-nav')
+    const main = shell.shadowRoot.querySelector('main')
+    const topMenu = shell.shadowRoot.querySelector('.menu-toggle')
+    check(!topMenu || !topMenu.getClientRects().length, 'De bovenste menuknop mag niet zichtbaar zijn naast de onderbalk')
+    const more = nav.querySelector('button[aria-controls="app-navigation"]')
+    more.click()
+    await until(() => more.getAttribute('aria-expanded') === 'true', 'Meer opent het menu niet')
+    shell.shadowRoot.querySelector('.drawer-close').click()
+    await until(() => more.getAttribute('aria-expanded') === 'false', 'Het menu sluit niet meer')
+    const aboveNav = (element) => element.getBoundingClientRect().bottom <= nav.getBoundingClientRect().top + 1
+    check(aboveNav(main), 'Het mobiele scrollgebied loopt onder de navigatiebalk')
+    sync.parked = Array.from({ length: 14 }, (_, i) => ({ id: String(i), job: 'job', type: 'checkin', timestamp: i + 1 }))
+    await until(() => sync.shadowRoot.querySelectorAll('.row').length === 14, 'Testlijst met registraties is niet gevuld')
+    main.scrollTop = main.scrollHeight
+    const lastAction = [...sync.shadowRoot.querySelectorAll('.row')].at(-1).querySelector('button')
+    check(main.scrollTop > 0 && aboveNav(lastAction), 'Laatste actie van de pagina zit onder de navigatiebalk')
+
+    location.hash = '#!/shop'
+    const products = await until(() => shell.shadowRoot.querySelector('shop-view')?.shadowRoot?.querySelector('.products-scroll'), 'Shop-scrollgebied ontbreekt')
+    await until(() => products.scrollHeight > products.clientHeight && products.clientHeight > 30, 'Shop heeft geen zelfstandig scrollbare producten')
+    check(aboveNav(products), 'Het productraster loopt onder de navigatiebalk')
+    products.scrollTop = products.scrollHeight
+    check(products.scrollTop > 0, 'De producten moeten tot het einde kunnen scrollen')
     shell.remove()
 
     history.replaceState(null, '', '#!/invoice?selected=inv')
@@ -269,7 +320,7 @@ try {
     return getComputedStyle(root.querySelector('.screen')).display === 'none' &&
       getComputedStyle(root.querySelector('.customer-document')).display !== 'none'
   }), true, 'De printweergave toont enkel het klantdocument')
-  console.log('Browser: planning bewaren en kopiëren, Mijn werkdag, materialen, offline herstel en klantafdruk geslaagd.')
+  console.log('Browser: Keepit-appmanifest, iconen, mobiele viewport en bestaande werkflows geslaagd.')
 } finally {
   if (chrome?.pid && chrome.exitCode === null && chrome.signalCode === null) {
     const stopped = once(chrome, 'exit')

@@ -6,6 +6,7 @@ import { glob } from 'fs/promises'
 import { cssModules } from 'rollup-plugin-css-modules'
 import terser from '@rollup/plugin-terser'
 import template from 'rollup-plugin-html-literals'
+import sharp from 'sharp'
 
 const isProduction = process.env.NODE_ENV === 'production'
 
@@ -18,6 +19,9 @@ try {
 
 await cp('node_modules/@vandeurenglenn/lite-elements/exports/themes', 'www/themes', { recursive: true })
 await cp('src/assets', 'www/assets', { recursive: true })
+await Promise.all([180, 192, 512].map(size =>
+  sharp('src/assets/keepit-icon.svg').resize(size, size).png().toFile(`www/assets/keepit-icon-${size}.png`)
+))
 const views = await Array.fromAsync(glob('src/frontend/views/*.ts'))
 
 const rollupTransformCode = (searchValue, replaceValue) => {

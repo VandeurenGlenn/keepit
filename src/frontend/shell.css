@@ -37,6 +37,7 @@ header {
 
 .global-search-trigger{display:flex;align-items:center;gap:8px;min-height:40px;padding:0 11px;border:1px solid var(--app-border);border-radius:11px;background:var(--app-panel);color:var(--md-sys-color-on-surface-variant);font:inherit;cursor:pointer}.global-search-trigger custom-icon{--custom-icon-size:18px;--custom-icon-color:currentColor}.global-search-trigger kbd{padding:3px 6px;border:1px solid var(--app-border);border-radius:6px;font:inherit;font-size:.65rem}
 .mobile-bottom-nav{display:none}
+.workspace-frame { display:contents; }
 .offline-status{display:inline-flex;align-items:center;gap:6px;padding:7px 9px;border:1px solid color-mix(in srgb,#f0a13a 38%,var(--app-border));border-radius:10px;background:color-mix(in srgb,#f0a13a 10%,var(--app-panel));color:#d98b2e;font-size:.72rem;font-weight:600;text-decoration:none}.offline-status custom-icon{--custom-icon-color:currentColor;--custom-icon-size:17px}
 .app-toast{position:fixed;z-index:1800;display:flex;align-items:center;gap:12px;left:50%;bottom:24px;max-width:min(560px,calc(100vw - 24px));padding:10px 12px 10px 15px;transform:translateX(-50%);border:1px solid var(--app-border);border-radius:13px;background:var(--md-sys-color-inverse-surface);color:var(--md-sys-color-inverse-on-surface);box-shadow:var(--app-shadow-strong);font-size:.8rem}.app-toast>span{min-width:0}.app-toast button{min-height:34px;padding:0 9px;border:0;border-radius:8px;background:transparent;color:var(--app-accent);font:inherit;font-weight:750;white-space:nowrap}.app-toast .toast-close{display:grid;place-items:center;width:34px;padding:0;color:inherit}.app-toast custom-icon{--custom-icon-color:currentColor;--custom-icon-size:18px}
 .confirm-layer{position:fixed;z-index:1900;inset:0;display:grid;place-items:center;padding:16px}.confirm-backdrop{position:absolute;inset:0;width:100%;height:100%;padding:0;border:0;background:rgb(0 0 0/.58);backdrop-filter:blur(4px)}.confirm-dialog{position:relative;display:grid;grid-template-columns:42px minmax(0,1fr);gap:13px;width:min(440px,100%);padding:18px;border:1px solid var(--app-border);border-radius:var(--app-radius-dialog);background:var(--md-sys-color-surface);box-shadow:var(--app-shadow-strong);box-sizing:border-box}.confirm-icon{display:grid;place-items:center;width:42px;height:42px;border-radius:11px;background:color-mix(in srgb,var(--md-sys-color-error) 12%,transparent);color:var(--md-sys-color-error)}.confirm-icon custom-icon{--custom-icon-color:currentColor;--custom-icon-size:21px}.confirm-copy h2,.confirm-copy p{margin:0}.confirm-copy h2{font-size:1rem}.confirm-copy p{margin-top:6px;color:var(--md-sys-color-on-surface-variant);font-size:.8rem;line-height:1.5}.confirm-actions{grid-column:1/-1;display:flex;justify-content:flex-end;gap:8px;margin-top:5px}.confirm-actions button{min-height:40px;padding:0 14px;border:1px solid var(--app-border);border-radius:var(--app-radius-control);background:var(--app-panel);color:var(--md-sys-color-on-surface);font:inherit;font-size:.8rem;font-weight:650;cursor:pointer}.confirm-actions .confirm-primary{border-color:var(--md-sys-color-error);background:var(--md-sys-color-error);color:var(--md-sys-color-on-error)}.confirm-actions button:focus-visible{outline:0;box-shadow:var(--app-focus-ring)}
@@ -677,18 +678,34 @@ flex-container {
   font-size: .65rem;
 }
 
-@media (max-width: 720px) {
+@media screen and (max-width: 720px) {
   header {
-    padding: 10px 12px 0 56px;
+    padding: 10px 12px 0;
     height: 68px;
   }
 
+  .menu-toggle { display:none; }
+
   .global-search-trigger span,.global-search-trigger kbd,.offline-label{display:none}.global-search-trigger{width:40px;padding:0;justify-content:center}.app-toast{bottom:86px}
   .offline-status { min-height:40px; box-sizing:border-box; white-space:nowrap; }
-  :host { --app-content-dock: calc(76px + env(safe-area-inset-bottom)); }
+  /* The nav gets its own row. Main and nested scroll areas end above it,
+     even when the safe area or the height of the nav changes. */
+  .workspace-frame {
+    position:absolute;
+    inset:0;
+    display:grid;
+    grid-template-columns:minmax(0,1fr);
+    grid-template-rows:minmax(0,1fr) auto;
+  }
+  :host .workspace-frame > main {
+    position:relative;
+    inset:auto;
+    grid-area:1 / 1;
+    min-height:0;
+  }
   .mobile-bottom-nav {
-    position:fixed; z-index:900; display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:4px;
-    inset:auto 0 0; min-height:58px; padding:5px 8px max(5px,env(safe-area-inset-bottom));
+    position:relative; grid-area:2 / 1; z-index:900; display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:4px;
+    min-height:58px; padding:5px 8px max(5px,env(safe-area-inset-bottom));
     border-top:1px solid var(--app-border); background:var(--md-sys-color-surface);
   }
   .mobile-bottom-nav a,.mobile-bottom-nav button {
@@ -699,8 +716,6 @@ flex-container {
   .mobile-bottom-nav .active { background:var(--app-accent-soft); color:var(--app-accent-label); }
   .mobile-bottom-nav custom-icon { color:inherit; --custom-icon-color:currentColor; --custom-icon-size:20px; }
   .mobile-bottom-nav .work-action { color:var(--md-sys-color-on-primary); background:var(--app-accent); }
-  :host([is-narrow][signed-in]) main { padding-bottom:var(--app-content-dock); }
-  :host([selected='register'][signed-in]) main { padding-bottom:0; }
 
   :host([is-narrow]) aside {
     width: min(84vw, 296px);
