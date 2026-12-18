@@ -7,20 +7,14 @@ import { invoiceHourKey, linkedInvoiceHours } from './invoice-hours.js'
 export function jobBillingReview(jobId: string, job: Job, hours: Hours, invoices: Invoices): JobBillingReview {
   const jobInvoices = otherJobInvoices(invoices, jobId)
   const linked = linkedInvoiceHours(jobInvoices)
-  const drafts = linkedInvoiceHours(jobInvoices.filter(invoice => invoice.status === 'draft'))
-  const final = linkedInvoiceHours(jobInvoices.filter(invoice => invoice.status !== 'draft'))
-  const totals = { registeredMs: 0, draftMs: 0, invoicedMs: 0, remainingMs: 0, openCount: 0 }
+  const totals = { registeredMs: 0, invoicedMs: 0, remainingMs: 0, openCount: 0 }
   for (const [userId, entries] of Object.entries(hours)) {
     for (const [id, row] of Object.entries(entries || {})) {
       if (row.jobId !== jobId) continue
       if (!Number.isFinite(row.checkout)) { totals.openCount++; continue }
       const duration = billablePrestationDuration(row)
       totals.registeredMs += duration
-      const key = invoiceHourKey(userId, id)
-      const invoice = row.invoiceId && Object.hasOwn(invoices, row.invoiceId) ? invoices[row.invoiceId] : undefined
-      if (final.has(key) || (invoice?.job === jobId && invoice.status !== 'draft')) totals.invoicedMs += duration
-      else if (drafts.has(key) || (invoice?.job === jobId && invoice.status === 'draft')) totals.draftMs += duration
-      else if (row.invoiceId || row.invoicedAt || linked.has(key)) totals.invoicedMs += duration
+      if (row.invoiceId || row.invoicedAt || linked.has(invoiceHourKey(userId, id))) totals.invoicedMs += duration
       else totals.remainingMs += duration
     }
   }

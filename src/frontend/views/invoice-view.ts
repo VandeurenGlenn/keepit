@@ -67,14 +67,9 @@ export class InvoiceView extends LiteElement {
     .screen[hidden] { display:none; }
     .secondary.text { width:auto; min-width:40px; padding:0 9px; }
     @media(max-width:600px) {
-      .layout,.fields { grid-template-columns:minmax(0,1fr); }
-      .screen,.panel,.heading,.heading > div,.material-editor-line > * { min-width:0; }
       .material-editor-line { grid-template-columns:repeat(3,minmax(0,1fr)); padding-bottom:10px; border-bottom:1px solid var(--app-border); }
       .material-editor-line > :first-child { grid-column:1/-1; }
-      .page-header,.actions,.header-actions { flex-wrap:wrap; }
-      .heading { width:100%; }
-      .heading h1 { white-space:normal; overflow-wrap:anywhere; }
-      input,textarea { font-size:16px; }
+      .page-header { flex-wrap:wrap; }
     }
     @media print {
       :host { display:block; width:100%; min-height:0; max-width:none; padding:0; }

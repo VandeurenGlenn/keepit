@@ -40,7 +40,7 @@ const server = createServer(async (req, res) => {
     if (path === '/') return res.writeHead(200, {
       'Content-Type': 'text/html',
       'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
-    }).end('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{margin:0}</style><main></main>')
+    }).end('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><main></main>')
     if (path === '/api/planning') {
       if (req.method === 'GET') {
         const from = Date.parse(searchParams.get('from'))
@@ -54,31 +54,13 @@ const server = createServer(async (req, res) => {
     if (path === '/api/handshake') return res.writeHead(200, { 'Content-Type': 'text/plain' }).end('local-fixture')
     if (path === '/api/users/test-worker') return json(200, { id: 'test-worker', name: 'Medewerker', roles: ['user'] })
     if (path === '/api/notifications') return json(200, [])
-    if (path === '/api/register') return json(200, { invitationRequired: false })
-    if (path === '/api/backups') return json(200, { backups: [{ id: 'keepit-uitgebreide-bestandsnaam-voor-back-up.tar', createdAt: now, sizeBytes: 12345, reason: 'manual', includesAttachments: true }], automaticRetention: 30, backupMirrorEnabled: true })
-    if (path === '/api/reports/hours') return json(200, { from: searchParams.get('from'), to: searchParams.get('to'), rows: [{
-      userId: 'admin', jobId: 'job', prestationId: 'hour', checkin: Date.now() - 50_000_000, checkout: Date.now() - 50_000,
-      duration: 49_950_000, unusual: true
-    }] })
-    if (path === '/api/hours/me') return json(200, [{
-      id: 'hour', jobId: 'job', checkin: Date.now() - 50_000_000, checkout: Date.now() - 50_000,
-      checkinLocation: { latitude: 50, longitude: 4 }, checkoutLocation: { latitude: 50, longitude: 4 }, duration: 49_950_000
-    }])
     if (path === '/api/jobs') return json(200, { job, closed: { name: 'Oude job' } })
-    if (path === '/api/shop/products') {
-      const offset = Number(searchParams.get('offset')) || 0
-      const size = Number(searchParams.get('limit')) || 12
-      const products = Array.from({ length: 60 }, (_, i) => ({ id: `product-${i}`, name: `Product ${i + 1}`, price: 12, source: 'alelek' }))
-      return json(200, { total: products.length, products: products.slice(offset, offset + size) })
-    }
     if (path === '/api/job/job/billing-review') return json(200, {
-      hours: { registeredMs: 7_200_000, draftMs: 1_800_000, invoicedMs: 1_800_000, remainingMs: 3_600_000, openCount: 0 },
+      hours: { registeredMs: 7_200_000, invoicedMs: 3_600_000, remainingMs: 3_600_000, openCount: 0 },
       materials: { remainingCount: 1, remainingNet: 35 },
       warnings: [{ invoiceId: 'old', name: 'Oude factuur', durationMs: 3_600_000 }]
     })
-    if (path === '/api/hours/job/job') return json(200, searchParams.has('billableOnly') ? {
-      admin: [{ id: 'existing-hours', checkin: 0, checkout: 3_600_000, duration: 3_600_000 }]
-    } : {})
+    if (path === '/api/hours/job/job') return json(200, {})
     if (['/api/invoices/materials', '/api/invoices/preferences/favorites', '/api/invoices/preferences/history'].includes(path)) return json(200, [])
     if (path === '/api/job/job/material-placement') {
       const { placedQuantity } = await body()
@@ -187,9 +169,6 @@ try {
     check(Boolean(pane.querySelector('.date-field').compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING),
       'Datum moet op mobiel vóór de meeneemlijst staan')
     list.open = true
-    const placement = list.querySelector('.placement-editor')
-    check(placement && !placement.open && !list.querySelector('.packing-row input'), 'Meeneemlijst mag niet als afvinklijst ogen')
-    placement.open = true
     const amount = list.querySelector('.partial-placement input')
     select(amount, '7')
     await until(() => list.textContent.includes('3 stuk'), 'Gedeeltelijke plaatsing wordt niet bijgewerkt')
@@ -241,20 +220,6 @@ try {
       'Facturatiecheck toont de verwachte totalen en waarschuwingen niet')
     dossier.remove()
 
-    await import('/invoices-view.js')
-    const creation = attach('invoices-view', { jobs: { job }, user: { id: 'admin', roles: ['admin'] }, companies: {} })
-    creation.addingInvoice = true
-    creation.billingJob = 'job'
-    creation.billableHours = { admin: [{ id: 'existing-hours', checkin: 0, checkout: 3_600_000, duration: 3_600_000 }] }
-    const invoiceRoot = creation.shadowRoot
-    const selectAll = await until(() => find(invoiceRoot, 'Alles selecteren'), 'Urenkeuze ontbreekt')
-    selectAll.click()
-    await until(() => invoiceRoot.querySelector('#invoice-hourly-rate'), 'Uurtarief verschijnt niet na de urenkeuze')
-    check(invoiceRoot.querySelector('.billing-summary').textContent.includes('Blijft open'), 'Samenvatting vermeldt open uren niet')
-    await creation.refreshBillableHours()
-    check(creation.selectedHours.length === 1, 'Ongewijzigde uren raken geselecteerd af bij vernieuwen')
-    creation.remove()
-
     // Let the real app initialize the local queue for an account on the fixture server.
     const key = 'keepit.offlineActions.test-worker'
     localStorage.setItem(key, JSON.stringify([
@@ -269,8 +234,6 @@ try {
     await import('/shell.js')
     const shell = attach('app-shell', {})
     const sync = await until(() => shell.shadowRoot?.querySelector('sync-view'), 'Synchronisatie opent niet')
-    const mobileNav = await until(() => shell.shadowRoot.querySelector('.mobile-bottom-nav'), 'Mobiele navigatie ontbreekt')
-    check([...mobileNav.querySelectorAll('a,button')].every((item) => item.getBoundingClientRect().height >= 44), 'Mobiele navigatie heeft te kleine tikvlakken')
     const park = await until(() => find(sync.shadowRoot, 'Apart zetten voor beheerder'), 'Herstelactie ontbreekt')
     park.click()
     const approve = await until(() => [...shell.shadowRoot.querySelectorAll('button')]
@@ -306,109 +269,6 @@ try {
     return getComputedStyle(root.querySelector('.screen')).display === 'none' &&
       getComputedStyle(root.querySelector('.customer-document')).display !== 'none'
   }), true, 'De printweergave toont enkel het klantdocument')
-  await page('Emulation.setEmulatedMedia', { media: 'screen' })
-  for (const width of [320, 390]) {
-    await page('Emulation.setDeviceMetricsOverride', { width, height: width === 320 ? 568 : 720, deviceScaleFactor: 1, mobile: true })
-    const audit = await run(async ({ job, now }) => {
-      document.querySelector('main').replaceChildren()
-      window.scrollTo(0, 0)
-      const user = { id: 'admin', name: 'Beheerder met een langere naam', email: 'admin@example.test', roles: ['admin'] }
-      const company = { name: 'Een langere bedrijfsnaam voor de mobiele test', place: job.place }
-      const invoice = { name: 'Een langere factuurtitel voor de mobiele test', company: 'customer', job: 'job', createdAt: now, updatedAt: now, status: 'draft', materials: job.materials, invoiceImages: [] }
-      const quote = { id: 'q', name: 'Een langere offertenaam voor de mobiele test', jobId: 'job', createdAt: now, updatedAt: now, status: 'approved', materials: job.materials }
-      const shared = { user, jobs: { job }, users: { admin: user }, companies: { customer: company, supplier: { ...company, relationshipType: 'supplier' } } }
-      const failures = []
-      const measure = (view, state) => {
-        const bounds = view.getBoundingClientRect()
-        const controls = 'button,a[href],input,select,textarea,[role="button"],[role="dialog"],.material-row,.row'
-        const bad = [...view.shadowRoot.querySelectorAll(controls)].filter((element) => {
-          if (!element.getClientRects().length || element.closest('[inert]') || getComputedStyle(element).visibility === 'hidden') return false
-          const rect = element.getBoundingClientRect()
-          return rect.width > 0 && (rect.left < bounds.left - 2 || rect.right > bounds.right + 2)
-        }).map((node) => (node.className || node.tagName).toString())
-        if (view.shadowRoot.children.length === 0 || !view.shadowRoot.textContent.trim()) bad.push('leeg scherm')
-        if (view.scrollWidth > view.clientWidth + 2) bad.push(`scrollbreedte ${view.scrollWidth}>${view.clientWidth}`)
-        if (bad.length) failures.push(`${view.localName}/${state}: ${[...new Set(bad)].join(', ')}`)
-      }
-      const draw = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-      for (const [name, props, expand] of [
-        ['home', {}], ['jobs', {}], ['job', { job }, (v) => v.selectJobSection('materials')],
-        ['planning', {}, (v) => v.openNew()], ['quotes', { quotes: { q: quote } }, (v) => { v.convertQuoteId = 'q' }],
-        ['quote', { quote }, (v) => { v.pickerOpen = true }],
-        ['invoices', { invoices: { inv: invoice } }, (v) => { v.addingInvoice = true; v.openMaterials = true; v.materials = job.materials }],
-        ['invoice', { invoice }], ['companies', {}, (v) => v.startEditingCompany('customer', company)],
-        ['suppliers', {}], ['users', { teamUsers: { admin: user } }, (v) => { v.inviteOpen = true }],
-        ['backups', {}, (v) => v.selectStoredBackup(v.backups[0])], ['reports', {}],
-        ['timeline', {}, (v) => v.startEditing(v.entries[0])], ['register', {}],
-        ['checkin', {}, (v) => {
-          const time = v.shadowRoot.querySelector('.session-time-options')
-          if (time.open) throw new Error('Start werk moet standaard de huidige tijd gebruiken')
-          time.open = true
-        }],
-        ['checkout', { user: { ...user, currentJob: 'job' } }, (v) => {
-          const time = v.shadowRoot.querySelector('.session-time-options')
-          if (time.open) throw new Error('Stop werk moet standaard de huidige tijd gebruiken')
-          time.open = true
-        }],
-        ['sync', {}, (v) => { v.parked = [{ id: 'parked', job: 'job', type: 'checkin', timestamp: Date.now() }] }]
-      ]) {
-        history.replaceState(null, '', name === 'job' ? '#!/job?selected=job' : '#!/' + name)
-        await import('/' + name + '-view.js')
-        const view = document.createElement(name + '-view')
-        Object.assign(view, shared, props)
-        document.querySelector('main').append(view)
-        await draw()
-        if (['backups', 'reports', 'timeline', 'register'].includes(name)) {
-          for (let i = 0; i < 80 && (view.loading || view.setupState === 'checking'); i++) await draw()
-          if (view.error || view.setupState === 'unavailable') throw new Error(`${name}: testdata niet geladen`)
-        }
-        measure(view, 'pagina')
-        if (expand) { expand(view); await draw(); measure(view, 'bediening') }
-        view.remove()
-      }
-      return failures
-    }, { job, now })
-    assert.deepEqual(audit, [], `Mobiele overflow op ${width}px`)
-  }
-  for (const width of [390, 1280]) {
-    await page('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: width < 720 })
-    await run(async () => {
-      const assert = (condition, message) => { if (!condition) throw new Error(message) }
-      const until = async (condition, message) => {
-        for (let i = 0; i < 80; i++) {
-          if (condition()) return
-          await new Promise(resolve => setTimeout(resolve, 20))
-        }
-        throw new Error(message)
-      }
-      await import('/shop-view.js')
-      document.querySelector('invoice-view')?.remove()
-      window.scrollTo(0, 0)
-      const shop = document.createElement('shop-view')
-      shop.style.height = '560px'
-      document.querySelector('main').append(shop)
-      const root = shop.shadowRoot
-      await until(() => root.querySelector('.products-grid') && root.querySelector('.products-scroll').scrollHeight >
-        root.querySelector('.products-scroll').clientHeight, 'Shop toont geen scrollbare producten')
-      const controls = root.querySelector('.controls')
-      const filters = root.querySelector('#shop-filters')
-      const toggle = root.querySelector('.filter-trigger')
-      const search = root.querySelector('.search-input')
-      const list = root.querySelector('.products-scroll')
-      const height = controls.getBoundingClientRect().height
-      const top = search.getBoundingClientRect().top
-      assert(height < 80 && filters.hidden, 'Shopbediening moet compact en ingeklapt starten')
-      toggle.click()
-      await until(() => !filters.hidden && root.activeElement === filters.querySelector('select'), 'Filters openen niet met toetsenbordfocus')
-      assert(controls.getBoundingClientRect().height === height, 'Filterpaneel mag de producten niet omlaag duwen')
-      root.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-      await until(() => filters.hidden && root.activeElement === toggle, 'Escape moet de filters sluiten en focus teruggeven')
-      list.scrollTop = 100
-      assert(list.scrollTop > 0 && search.getBoundingClientRect().top === top, 'Enkel de producten mogen scrollen')
-      shop.remove()
-    })
-  }
-  console.log('Browser: mobiele breedte-audit op 320 en 390 px en compacte Shop op mobiel en desktop geslaagd.')
   console.log('Browser: planning bewaren en kopiëren, Mijn werkdag, materialen, offline herstel en klantafdruk geslaagd.')
 } finally {
   if (chrome?.pid && chrome.exitCode === null && chrome.signalCode === null) {

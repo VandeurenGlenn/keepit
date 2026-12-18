@@ -156,7 +156,7 @@ export type JobCompletionCheck = {
 }
 
 export type JobBillingReview = {
-  hours: { registeredMs: number; draftMs: number; invoicedMs: number; remainingMs: number; openCount: number }
+  hours: { registeredMs: number; invoicedMs: number; remainingMs: number; openCount: number }
   materials: { remainingCount: number; remainingNet: number }
   warnings: Array<{ invoiceId: string; name: string; createdAt: string; durationMs: number }>
 }

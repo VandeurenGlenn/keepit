@@ -138,7 +138,7 @@ export class PlanningView extends LiteElement {
     try {
       const updated = await api.setJobMaterialPlacement(id, index, value, job.updatedAt ?? '')
       this.jobs = { ...this.jobs, [id]: updated }
-      showToast('Plaatsing opgeslagen op de job.')
+      showToast('Plaatsing bijgewerkt.')
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
         try {
@@ -179,7 +179,7 @@ export class PlanningView extends LiteElement {
             input.checked = installed
             void this.saveMaterialPlacement(index, !installed)
           }} />
-        <span class="job-material-name">${installed ? 'Geplaatst' : 'Alles geplaatst'} · ${material.name}</span>
+        <span class="job-material-name">${material.name}</span>
         <span class="job-material-quantity">${material.quantity} ${material.unit || 'st.'}</span>
       </label>
       ${!installed && original.quantity > 1 ? html`<label class="partial-placement">Geplaatst aantal
@@ -434,9 +434,6 @@ export class PlanningView extends LiteElement {
     .job-material-row input { width:16px; height:16px; padding:0; margin:0; accent-color:var(--app-accent); }
     .job-material-name { overflow-wrap:anywhere; }
     .job-material-quantity { color:var(--md-sys-color-on-surface-variant); font-size:.67rem; text-align:right; }
-    .packing-row { display:flex; justify-content:space-between; gap:8px; padding:6px 0; font-size:.75rem; }
-    .packing-row span:first-child { overflow-wrap:anywhere; }
-    .packing-row span:last-child { white-space:nowrap; }
     .job-materials[open] > summary { margin-bottom:8px; }
     .job-materials > summary::before { content:'›'; color:var(--app-accent); font-size:1rem; }
     .job-materials[open] > summary::before { transform:rotate(90deg); }
@@ -558,16 +555,11 @@ export class PlanningView extends LiteElement {
                   </span>
                 </summary>
                 ${remaining.length
-                  ? html`<ul class="job-materials-list">${remaining.map(({ material }) => html`<li class="packing-row">
-                      <span>${material.name}</span><span>${material.quantity} ${material.unit || 'st.'}</span>
-                    </li>`)}</ul>`
+                  ? html`<span class="job-materials-empty">Vink aan wat al geplaatst is. Dit wordt meteen opgeslagen op de job.</span>
+                      ${this.renderMaterialList(remaining)}`
                   : html`<span class="job-materials-empty">${placed.length ? 'Niets meer mee te nemen.' : 'Geen materiaal aan deze job gekoppeld.'}</span>`}
-                ${remaining.length || placed.length ? html`<details class="placement-editor"><summary>Plaatsing bijwerken</summary>
-                  <p class="job-materials-empty">Wijzigingen worden meteen op de job opgeslagen, ook als je de planning niet bewaart.</p>
-                  ${remaining.length ? this.renderMaterialList(remaining) : ''}
-                  ${placed.length ? html`<details><summary>Geplaatst (${placed.length})</summary>${this.renderMaterialList(placed, true)}</details>` : ''}
-                  ${this.placementError ? html`<div class="form-error" role="alert">${this.placementError}</div>` : ''}
-                </details>` : ''}
+                ${placed.length ? html`<details><summary>Geplaatst (${placed.length})</summary>${this.renderMaterialList(placed, true)}</details>` : ''}
+                ${this.placementError ? html`<div class="form-error" role="alert">${this.placementError}</div>` : ''}
               </details>`
             : ''}
           <label>Notitie (optioneel)<textarea ?readonly=${!this.canEdit || this.saving} placeholder="Materiaal meenemen, toegang, contactpersoon…" .value=${this.notes} @input=${(event: Event) => (this.notes = (event.target as HTMLTextAreaElement).value)}></textarea></label>

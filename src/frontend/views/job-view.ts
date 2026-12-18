@@ -1660,8 +1660,7 @@ export class JobView extends LiteElement {
       .open-items .stat-card:focus-visible { outline:2px solid var(--app-accent); outline-offset:-2px; }
       .open-items .stat-value { display:block; overflow-wrap:anywhere; }
       .billing-review p { color:var(--md-sys-color-on-surface-variant); }
-      .billing-metrics { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); margin:0; gap:8px; }
-      @media(min-width:700px) { .billing-metrics { grid-template-columns:repeat(4,minmax(0,1fr)); } }
+      .billing-metrics { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); margin:0; gap:8px; }
       .billing-metrics div,.billing-warning { border:1px solid var(--app-border); border-radius:12px; padding:10px; }
       .billing-metrics dt { font-size:.75rem; overflow-wrap:anywhere; }
       .billing-metrics dd { margin:5px 0 0; font-weight:650; }
@@ -1755,14 +1754,13 @@ export class JobView extends LiteElement {
     const money = new Intl.NumberFormat('nl-BE', { style: 'currency', currency: 'EUR' })
     return html`<section class="section-panel billing-review" id="job-billing" role="tabpanel"
       aria-labelledby="tab-billing" ?hidden=${this.activeSection !== 'billing'}>
-      <div class="section-heading"><div><h2>Facturatiecheck</h2><p>Uren op concept zijn gereserveerd, maar nog niet definitief gefactureerd. Deze controle wijzigt niets.</p></div>
+      <div class="section-heading"><div><h2>Facturatiecheck</h2><p>Afgesloten prestaties, inclusief uren op conceptfacturen. Deze controle wijzigt niets.</p></div>
         <button type="button" class="ghost-button" @click=${() => void this.loadBillingReview()}>Vernieuwen</button></div>
       ${this.billingError ? html`<p role="alert">${this.billingError}</p>` : ''}
       ${billing ? html`
         <dl class="billing-metrics">
           <div><dt>Geregistreerd</dt><dd>${msToTime(billing.hours.registeredMs)}</dd></div>
-          <div><dt>Op concept</dt><dd>${msToTime(billing.hours.draftMs ?? 0)}</dd></div>
-          <div><dt>Definitief / eerder geboekt</dt><dd>${msToTime(billing.hours.invoicedMs)}</dd></div>
+          <div><dt>Al gefactureerd</dt><dd>${msToTime(billing.hours.invoicedMs)}</dd></div>
           <div><dt>Nog te factureren</dt><dd>${msToTime(billing.hours.remainingMs)}</dd></div>
         </dl>
         ${billing.hours.openCount ? html`<p>${billing.hours.openCount} open registratie(s) tellen pas mee na checkout.</p>` : ''}
@@ -3002,7 +3000,7 @@ export class JobView extends LiteElement {
                             const input = event.target as HTMLInputElement
                             this.setPlacedQuantity(index, input.checked ? material.quantity : 0)
                           }} />
-                        Geplaatst · bewaren met de materiaallijst
+                        Geplaatst
                       </label>
                       ${material.quantity > 1 ? html`<label class="material-placement">Aantal geplaatst
                         <input type="number" step="any" min="0" max=${material.quantity} .value=${String(placedMaterialQuantity(material))}

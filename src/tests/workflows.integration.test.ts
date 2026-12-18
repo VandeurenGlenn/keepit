@@ -141,16 +141,9 @@ test('planning, registratie en administratie op een aparte databank', async (t) 
     assert.equal(db.hours.worker[open.body.id].invoiceId, invoice.body.uuid)
     assert.equal(db.hours.worker.later.invoiceId, undefined)
     const url = `/api/invoice/${invoice.body.uuid}`
-    const draft = (await request('GET', '/api/job/job/billing-review')).body.hours
-    assert.equal(draft.draftMs, 3_600_000)
-    assert.equal(draft.invoicedMs, 0)
-    assert.equal(draft.remainingMs, 3_600_000)
     const edited = await request('PATCH', url, { materials: [{ name: 'Kabel', quantity: 4, unitPrice: 3 }] })
     assert.equal(edited.body.content.jobMaterialDiscountAmount, 1.2)
     assert.equal((await request('PATCH', url, { status: 'finalized' })).status, 200)
-    const final = (await request('GET', '/api/job/job/billing-review')).body.hours
-    assert.equal(final.draftMs, 0)
-    assert.equal(final.invoicedMs, 3_600_000)
     assert.equal((await request('PATCH', url, { materials: [] })).status, 409)
   })
 
@@ -163,7 +156,7 @@ test('planning, registratie en administratie op een aparte databank', async (t) 
     const before = JSON.stringify([db.invoices, db.hours])
     assert.equal((await request('GET', '/api/job/job/billing-review', undefined, 'worker')).status, 403)
     const review = (await request('GET', '/api/job/job/billing-review')).body
-    assert.deepEqual(review.hours, { registeredMs: 14_400_000, draftMs: 0, invoicedMs: 10_800_000, remainingMs: 3_600_000, openCount: 1 })
+    assert.deepEqual(review.hours, { registeredMs: 14_400_000, invoicedMs: 10_800_000, remainingMs: 3_600_000, openCount: 1 })
     assert.equal(review.materials.remainingCount, 1)
     assert.deepEqual(review.warnings.map((row) => row.invoiceId), ['legacy'])
     const billable = await request('GET', '/api/hours/job/job', undefined, 'admin', { billableOnly: 'true' })
