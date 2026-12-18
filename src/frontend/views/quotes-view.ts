@@ -98,7 +98,7 @@ export class QuotesView extends LiteElement{
      ${this.convertQuoteId ? html`<div class="layer" @click=${(event: Event) => { if (event.target === event.currentTarget && !this.converting) this.closeConversion() }}>
        <section class="dialog" role="dialog" aria-modal="true" aria-labelledby="convert-title" @keydown=${(event: KeyboardEvent) => { if (event.key === 'Escape' && !this.converting) this.closeConversion() }}>
          <h2 id="convert-title">Offerte omzetten naar factuur</h2>
-         <p>Materiaal, werkbedrag, korting, btw en nog niet gefactureerde uren worden overgenomen.</p>
+         <p>De afgesproken materialen, werkprijs, korting en btw worden overgenomen. Geregistreerde werkuren blijven beschikbaar voor een aparte factuur.</p>
          <label>Klant<select .value=${this.convertCompany} ?disabled=${this.converting} @change=${(event: Event) => { this.convertCompany = (event.target as HTMLSelectElement).value }}>
            <option value="">Kies een klant</option>${customers.map(([id, company]) => html`<option value=${id}>${company.name}</option>`)}</select>
          </label>
@@ -133,5 +133,8 @@ QuotesView.styles = [...QuotesView.styles, css`
   .empty h3 { color:var(--md-sys-color-on-surface); }
   @media(max-width:760px) { .quote-link { grid-template-columns:minmax(0,1fr) auto; padding:12px; } .card-icon { display:none; } }
   @media(max-width:360px) { .status-filters button { padding:0 8px; } .copy time { display:block; margin:5px 0 0; } }
+  .dialog { box-sizing:border-box; max-height:calc(100dvh - 36px); overflow:auto; overscroll-behavior:contain; }
+  .dialog-actions { flex-wrap:wrap; }
+  @media(max-width:760px) { input,select { font-size:16px; } }
 `]
 customElements.define('quotes-view',QuotesView)

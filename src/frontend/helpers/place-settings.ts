@@ -28,7 +28,7 @@ export const setCachedAppSettings = (settings: AppSettings) => {
 
 export const getPlaceSearchSettings = async (): Promise<PlaceSearchSettings> => {
   const browser = browserSettings()
-  const request = settingsRequest ||= api.getAppSettings()
+  const request = settingsRequest ||= api.getAppSettings(AbortSignal.timeout(4_000))
   try {
     const settings = await request
     if (request === settingsRequest) cachedAppSettings = settings

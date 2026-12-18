@@ -36,6 +36,7 @@ import search from './routes/search.js'
 import control from './routes/control.js'
 import reports from './routes/reports.js'
 import { startAutomaticBackups } from './helpers/backups.js'
+import { resumePlanningNotifications } from './helpers/planning-notifications.js'
 import { handleWebSocketConnection } from './helpers/websocket.js'
 import { readDescoCatalog } from './helpers/desco.js'
 import { readAlelekCatalog } from './helpers/alelek.js'
@@ -182,6 +183,7 @@ const startServer = async (): Promise<void> => {
   })
 
   try {
+    resumePlanningNotifications()
     await startAutomaticBackups()
   } catch (error) {
     console.error('Backup initialization failed:', error instanceof Error ? error.message : String(error))

@@ -108,6 +108,10 @@ router.post('/restore', async (ctx) => {
         return
       }
     }
+    // Restoring an old snapshot must not re-send historical planning notices.
+    for (const entry of Object.values(backup.datasets.planning)) {
+      if (entry && typeof entry === 'object' && 'pendingNotification' in entry) delete entry.pendingNotification
+    }
     const result = await persistRestore(
       Object.keys(operationalStores), backup.datasets, safetyBackup.datasets,
       (name, data) => operationalStores[name].put(data, { silent: true })

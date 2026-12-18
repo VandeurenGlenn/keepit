@@ -1,20 +1,18 @@
 import type { AppNotification, PlanningEntry } from '../../types/index.js'
-import { jobs, notifications, notificationsStore, users } from '../database/database.js'
+import { materialPlacementRows } from '../../helpers/material-placement.js'
+import { jobs, notifications, notificationsStore, planning, planningStore, users } from '../database/database.js'
 import pubsub from './pubsub.js'
 import { sendMail } from './mailer.js'
 import { restoreGuard } from './restore-guard.js'
 
 type Change = 'created' | 'updated' | 'cancelled'
-type PendingPlanningNotification = {
-  timer: ReturnType<typeof setTimeout>
-  previous: PlanningEntry
-  latest: PlanningEntry
-}
 
 const configuredDelay = Number(process.env.KEEPIT_PLANNING_NOTIFICATION_DELAY_MS)
 export const PLANNING_NOTIFICATION_DELAY_MS =
   Number.isFinite(configuredDelay) && configuredDelay >= 0 ? configuredDelay : 60_000
-const pendingPlanningNotifications = new Map<string, PendingPlanningNotification>()
+const pendingPlanningNotifications = new Map<string, ReturnType<typeof setTimeout>>()
+
+export const publicPlanningEntry = ({ pendingNotification, ...entry }: import('../../types/index.js').PlanningEntries[string]): PlanningEntry => entry
 
 const escapeHtml = (value: string) =>
   value.replace(/[&<>'"]/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' })[character]!)
@@ -43,7 +41,7 @@ const attendeeNames = (entry: PlanningEntry) =>
   entry.userIds.map((id) => users[id]?.name || users[id]?.email || 'Onbekende medewerker')
 
 const materialLabels = (entry: PlanningEntry) =>
-  (jobs[entry.jobId]?.materials || []).map((material) => {
+  materialPlacementRows(jobs[entry.jobId]?.materials).remaining.map(({ material }) => {
     const quantity = Number.isFinite(Number(material.quantity)) ? Number(material.quantity) : 1
     return `${quantity} ${material.unit || 'st.'} ${material.name}`.trim()
   })
@@ -115,8 +113,8 @@ const emailHtml = (change: Change, entry: PlanningEntry, title: string, message:
     ${people.length ? `<ul>${people.map((name) => `<li>${escapeHtml(name)}</li>`).join('')}</ul>` : '<p>Niemand toegewezen.</p>'}
     <h3>Notities</h3>
     <p>${escapeHtml(entry.notes || 'Geen notities toegevoegd.')}</p>
-    <h3>Materiaal</h3>
-    ${materials.length ? `<ul>${materials.map((material) => `<li>${escapeHtml(material)}</li>`).join('')}</ul>` : '<p>Geen materiaal aan deze job gekoppeld.</p>'}
+    <h3>Materiaal meenemen</h3>
+    ${materials.length ? `<ul>${materials.map((material) => `<li>${escapeHtml(material)}</li>`).join('')}</ul>` : '<p>Geen materiaal meer mee te nemen.</p>'}
     <p><a href="https://keepit.dimac.be/#!/planning">Bekijk je planning in Keepit</a></p>
   `
 }
@@ -125,29 +123,35 @@ const writePlanningNotifications = async (
   entry: PlanningEntry,
   change: Change,
   recipients = entry.userIds,
-  previous?: PlanningEntry
+  previous?: PlanningEntry,
+  deliveryId?: string
 ) => {
   const uniqueRecipients = [...new Set(recipients)].filter((id) => users[id] && users[id].preferences?.planningNotifications !== false)
   if (!uniqueRecipients.length) return
 
   const { title, message } = copyFor(change, entry, previous)
   const createdAt = new Date().toISOString()
-  const created: AppNotification[] = uniqueRecipients.map((userId) => ({
-    id: crypto.randomUUID(),
+  const created = uniqueRecipients.map<AppNotification>((userId) => ({
+    id: deliveryId ? `${deliveryId}:${change}:${userId}` : crypto.randomUUID(),
     userId,
     type: `planning-${change}`,
     title,
     message,
     url: '#!/planning',
     createdAt
-  }))
+  })).filter((item) => !(notifications[item.userId] || []).some((existing) => existing.id === item.id))
+  if (!created.length) return
 
   for (const notification of created) {
     const items = (notifications[notification.userId] ||= [])
     items.push(notification)
     if (items.length > 100) items.splice(0, items.length - 100)
   }
-  await notificationsStore.put(notifications)
+  try { await notificationsStore.put(notifications) }
+  catch (error) {
+    for (const item of created) notifications[item.userId] = notifications[item.userId].filter((current) => current.id !== item.id)
+    throw error
+  }
 
   for (const notification of created) {
     pubsub.publish(`notifications.${notification.userId}`, notification)
@@ -179,48 +183,57 @@ const entriesMatch = (left: PlanningEntry, right: PlanningEntry) =>
   (left.notes || '') === (right.notes || '') &&
   [...left.userIds].sort().join('\u0000') === [...right.userIds].sort().join('\u0000')
 
-const flushPlanningUpdateNotification = async (id: string) => {
-  const pending = pendingPlanningNotifications.get(id)
+const deliverPlanningNotification = async (id: string) => {
+  const record = planning[id]
+  const pending = record?.pendingNotification
   if (!pending) return
-  if (restoreGuard.isRestoring()) {
-    pending.timer = setTimeout(() => {
-      void flushPlanningUpdateNotification(id).catch((error) => console.warn('Delayed planning notification failed', error))
-    }, 1000)
-    pending.timer.unref?.()
-    return
-  }
-  pendingPlanningNotifications.delete(id)
-  if (entriesMatch(pending.previous, pending.latest)) return
-
-  const addedUsers = pending.latest.userIds.filter((userId) => !pending.previous.userIds.includes(userId))
-  const removedUsers = pending.previous.userIds.filter((userId) => !pending.latest.userIds.includes(userId))
-  const retainedUsers = pending.latest.userIds.filter((userId) => pending.previous.userIds.includes(userId))
-  await Promise.all([
-    notifyPlanningUsers(pending.latest, 'created', addedUsers),
-    notifyPlanningUsers(pending.previous, 'cancelled', removedUsers),
-    notifyPlanningUsers(pending.latest, 'updated', retainedUsers, pending.previous)
-  ])
+  const leave = restoreGuard.enterRequest()
+  if (!leave) { schedulePlanningNotification(id, 1000); return }
+  try {
+    const latest = publicPlanningEntry(record)
+    const previous = pending.previous
+    if (!previous) await writePlanningNotifications(latest, 'created', latest.userIds, undefined, pending.id)
+    else if (!entriesMatch(previous, latest)) {
+      await writePlanningNotifications(latest, 'created', latest.userIds.filter((user) => !previous.userIds.includes(user)), undefined, pending.id)
+      await writePlanningNotifications(previous, 'cancelled', previous.userIds.filter((user) => !latest.userIds.includes(user)), undefined, pending.id)
+      await writePlanningNotifications(latest, 'updated', latest.userIds.filter((user) => previous.userIds.includes(user)), previous, pending.id)
+    }
+    if (planning[id]?.pendingNotification?.id === pending.id) {
+      delete planning[id].pendingNotification
+      try { await planningStore.put(planning) }
+      catch (error) {
+        if (planning[id] === record && !record.pendingNotification) record.pendingNotification = pending
+        throw error
+      }
+    }
+  } finally { leave() }
 }
 
-export const schedulePlanningUpdateNotification = (previous: PlanningEntry, latest: PlanningEntry) => {
-  const existing = pendingPlanningNotifications.get(latest.id)
-  if (existing) clearTimeout(existing.timer)
-
-  const baseline = existing?.previous || structuredClone(previous)
-  const finalEntry = structuredClone(latest)
+export const schedulePlanningNotification = (id: string, retryDelay?: number) => {
+  cancelScheduledPlanningNotification(id)
+  const pending = planning[id]?.pendingNotification
+  if (!pending) return
+  const delay = retryDelay ?? Math.max(0, pending.dueAt - Date.now())
   const timer = setTimeout(() => {
-    void flushPlanningUpdateNotification(latest.id).catch((error) =>
-      console.warn('Delayed planning notification failed', error instanceof Error ? error.message : error)
-    )
-  }, PLANNING_NOTIFICATION_DELAY_MS)
+    pendingPlanningNotifications.delete(id)
+    void deliverPlanningNotification(id).catch((error) => {
+      console.warn('Delayed planning notification failed', error)
+      if (!pendingPlanningNotifications.has(id)) schedulePlanningNotification(id, 5000)
+    })
+  }, Math.min(delay, 2_147_483_647))
   timer.unref?.()
-  pendingPlanningNotifications.set(latest.id, { timer, previous: baseline, latest: finalEntry })
+  pendingPlanningNotifications.set(id, timer)
+}
+
+export const resumePlanningNotifications = () => {
+  clearScheduledPlanningNotifications()
+  for (const id of Object.keys(planning)) schedulePlanningNotification(id)
 }
 
 export const cancelScheduledPlanningNotification = (id: string) => {
   const pending = pendingPlanningNotifications.get(id)
   if (!pending) return
-  clearTimeout(pending.timer)
+  clearTimeout(pending)
   pendingPlanningNotifications.delete(id)
 }
 

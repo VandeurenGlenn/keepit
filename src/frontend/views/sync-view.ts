@@ -1,13 +1,15 @@
 import { LiteElement, css, html, property } from '@vandeurenglenn/lite'
 import '@vandeurenglenn/lite-elements/icon.js'
 import type { Jobs } from '../../types/index.js'
-import { claimUnscopedOfflineActions, getOfflineSyncStatus, getUnscopedOfflineActions, retryOfflineActions, type OfflineAction } from '../helpers/offline-actions.js'
+import { claimUnscopedOfflineActions, getOfflineSyncStatus, getUnscopedOfflineActions, parkRejectedWorkAction, retryOfflineActions, type OfflineAction } from '../helpers/offline-actions.js'
 import { showToast } from '../helpers/toast.js'
 import { confirmAction } from '../helpers/confirmation.js'
 
 export class SyncView extends LiteElement {
   @property({ type: Object, consumes: true }) accessor jobs: Jobs = {}
   @property({ type: Array }) accessor actions: OfflineAction[] = []
+  @property({ type: Array }) accessor parked: OfflineAction[] = []
+  @property({ type: Array }) accessor resolved: OfflineAction[] = []
   @property({ type: Boolean }) accessor syncing = false
   @property({ type: Boolean }) accessor online = navigator.onLine
   @property({ type: Number }) accessor unscopedCount = 0
@@ -15,6 +17,8 @@ export class SyncView extends LiteElement {
   listener = () => {
     const status = getOfflineSyncStatus()
     this.actions = status.actions
+    this.parked = status.parked
+    this.resolved = status.resolved
     this.syncing = status.syncing
     this.online = navigator.onLine
     this.unscopedCount = getUnscopedOfflineActions().length
@@ -51,6 +55,25 @@ export class SyncView extends LiteElement {
       showToast(count === 1 ? '1 registratie gekoppeld.' : `${count} registraties gekoppeld.`)
       await this.retry()
     } catch { showToast('Keepit kon de oude registraties niet koppelen. Probeer opnieuw.') }
+  }
+
+  async park(id: string) {
+    if (!(await confirmAction({ title: 'Registratie apart zetten?', message: 'De oorspronkelijke tijden en een gekoppelde start of stop blijven op dit toestel. Je kunt ze delen met je beheerder. Andere registraties kunnen daarna verder.', confirmLabel: 'Apart zetten' }))) return
+    try { if (parkRejectedWorkAction(id, true)) await this.retry() }
+    catch { showToast('De registratie kon niet apart worden gezet.') }
+  }
+
+  async exportParked() {
+    const format = (value: number) => new Date(value).toLocaleString('nl-BE')
+    const text = this.parked.map((row) => `${row.type === 'checkin' ? 'Start' : 'Stop'} · ${this.jobs[row.job]?.name || row.job} · ${format(row.timestamp)}`).join('\n')
+    try { await navigator.clipboard.writeText(text); showToast('Werkuren gekopieerd. Deel ze met je beheerder.') }
+    catch { showToast('Kopiëren is niet beschikbaar. Geef de tijden hieronder door aan je beheerder.') }
+  }
+
+  async resolveParked(id: string) {
+    if (!(await confirmAction({ title: 'Heeft je beheerder de uren verwerkt?', message: 'Keepit zet de originele tijden in de lokale historiek en stuurt ze niet opnieuw.', confirmLabel: 'Als afgehandeld markeren' }))) return
+    try { parkRejectedWorkAction(id, false, true) }
+    catch { showToast('De registratie kon niet afgehandeld worden.') }
   }
 
   static styles = [css`
@@ -103,7 +126,7 @@ export class SyncView extends LiteElement {
   render() {
     const first = this.actions[0]
     const blocked = Boolean(first?.lastError && this.online && !this.syncing)
-    const status = !this.online ? 'Offline' : this.syncing ? 'Bezig met synchroniseren' : blocked ? 'Actie nodig' : first ? 'Wacht op synchronisatie' : 'Geen openstaande registraties'
+    const status = !this.online ? 'Offline' : this.syncing ? 'Bezig met synchroniseren' : blocked || this.parked.length ? 'Actie nodig' : first ? 'Wacht op synchronisatie' : 'Geen openstaande registraties'
     const date = new Intl.DateTimeFormat('nl-BE', { dateStyle:'medium', timeStyle:'short' })
     const format = (timestamp: number) => Number.isFinite(timestamp) && Number.isFinite(new Date(timestamp).getTime()) ? date.format(timestamp) : 'Tijd onbekend'
     const errorHelp = first?.failureKind === 'session' ? 'Meld je opnieuw aan met hetzelfde account en probeer opnieuw. De registratie blijft op dit toestel.'
@@ -143,10 +166,25 @@ export class SyncView extends LiteElement {
               : !this.online ? 'Offline bewaard' : index === 0 && blocked ? 'Niet verwerkt' : 'In wachtrij'}</span>
             ${index === 0 && blocked ? html`<div class="queue-error"><strong>${first.failureKind && first.lastError ? first.lastError : 'Vorige poging mislukt'}</strong>
               <span>${(action.attempts || 1) === 1 ? '1 poging' : `${action.attempts} pogingen`}. De volgende registraties wachten hierop.</span>
+              ${first.failureKind === 'rejected' ? html`<button type="button" @click=${() => void this.park(first.id)}>Apart zetten voor beheerder</button>` : ''}
             </div>` : ''}
           </li>`)}
         </ol>
       </section>` : ''}
+      ${this.parked.length ? html`<section class="panel" aria-labelledby="parked-title">
+        <div class="panel-head"><div><h2 id="parked-title">Voor de beheerder</h2><p>Deze uren zijn hier bewaard, maar nog niet geregistreerd op de server.</p></div>
+          <button type="button" @click=${() => void this.exportParked()}>Tijden kopiëren</button></div>
+        <ul class="list">${this.parked.map((row) => html`<li class="row"><span class="icon"><custom-icon icon="warning"></custom-icon></span>
+          <div class="copy"><strong>${row.type === 'checkin' ? 'Start' : 'Stop'} · ${this.jobs[row.job]?.name || 'Onbekende job'}</strong>
+            <span>${format(row.timestamp)}</span></div>
+          <div class="copy">
+            <button type="button" ?disabled=${this.syncing} @click=${() => { try { if (parkRejectedWorkAction(row.id, false)) void this.retry() } catch { showToast('De registratie kon niet teruggezet worden.') } }}>Opnieuw in wachtrij</button>
+            <button type="button" ?disabled=${this.syncing} @click=${() => void this.resolveParked(row.id)}>Afgehandeld</button>
+          </div></li>`)}</ul>
+      </section>` : ''}
+      ${this.resolved.length ? html`<details class="panel"><summary>Afgehandelde registraties (${this.resolved.length})</summary>
+        <ul class="list">${this.resolved.map((row) => html`<li>${row.type === 'checkin' ? 'Start' : 'Stop'} · ${this.jobs[row.job]?.name || row.job} · ${format(row.timestamp)}</li>`)}</ul>
+      </details>` : ''}
     `
   }
 }

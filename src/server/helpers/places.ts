@@ -27,7 +27,10 @@ export const reverseGeocodeAddress = async (
   preferences: { language?: string; region?: string } = {}
 ): Promise<Place | undefined> => {
   const apiKey = apiKeyOverride || (await getApiKey())
-  if (!apiKey) return undefined
+  if (!apiKey) {
+    console.warn('[places] Reverse geocoding unavailable: no Google API key configured')
+    return undefined
+  }
 
   try {
     const params = new URLSearchParams({
@@ -36,14 +39,23 @@ export const reverseGeocodeAddress = async (
       language: preferences.language || 'nl',
       region: preferences.region || 'be'
     })
-    const response = await fetch(`https://maps.googleapis.com/maps/api/geocode/json?${params}`)
+    const response = await fetch(`https://maps.googleapis.com/maps/api/geocode/json?${params}`, { signal: AbortSignal.timeout(8_000) })
     if (!response.ok) {
-      console.warn(`Reverse geocoding failed with ${response.status}`)
+      console.warn(`[places] Google Geocoding HTTP ${response.status}`)
       return undefined
     }
-    return geocodeResponseToPlace((await response.json()) as GoogleGeocodeResponse, location)
+    const data = (await response.json()) as GoogleGeocodeResponse
+    // Google also reports key, quota, and API restrictions in HTTP 200 responses.
+    // Never log the request URL, credentials, or the user's coordinates.
+    if (data.status !== 'OK' && data.status !== 'ZERO_RESULTS') {
+      const code = typeof data.status === 'string' && /^[A-Z_]{1,40}$/.test(data.status) ? data.status : 'INVALID_RESPONSE'
+      console.warn(`[places] Google Geocoding returned ${code}`)
+    }
+    return geocodeResponseToPlace(data, location)
   } catch (error) {
-    console.warn('Reverse geocoding failed', error)
+    console.warn(error instanceof Error && error.name === 'TimeoutError'
+      ? '[places] Google Geocoding timed out'
+      : '[places] Google Geocoding request failed')
     return undefined
   }
 }

@@ -8,7 +8,7 @@ import { CustomSelector } from '@vandeurenglenn/lite-elements/selector'
 import '@vandeurenglenn/lite-elements/selector.js'
 import '@material/web/textfield/outlined-text-field.js'
 import type { Place } from '../../types/index.js'
-import { api } from '../api/client.js'
+import { api, ApiError } from '../api/client.js'
 import { getPlaceSearchSettings } from '../helpers/place-settings.js'
 import { LatestOperation } from '../helpers/latest-operation.js'
 
@@ -376,17 +376,22 @@ export class DataInput extends LiteElement {
         longitude: location.coords.longitude,
         accuracy: location.coords.accuracy,
         capturedAt: location.timestamp
-      }, { countryCode: preferences.countryCode, language: preferences.language }, signal)
+      }, { countryCode: preferences.countryCode, language: preferences.language },
+      AbortSignal.any([signal, AbortSignal.timeout(12_000)]))
       if (!signal.aborted) this.applyPlace(place)
     } catch (error) {
       if (signal.aborted) return
       const geolocationError = error as Partial<GeolocationPositionError> | undefined
       if (geolocationError?.code === 1) {
         this.placeMessage = 'Locatietoegang is geweigerd. Sta locatie toe in je browser of zoek het adres.'
+      } else if (geolocationError?.code === 2) {
+        this.placeMessage = 'Je toestel heeft geen locatie gevonden. Probeer opnieuw of zoek het adres handmatig.'
+      } else if (geolocationError?.code === 3 || (error instanceof Error && error.name === 'TimeoutError')) {
+        this.placeMessage = 'Het ophalen van je huidige adres duurde te lang. Probeer opnieuw of zoek het adres handmatig.'
+      } else if (error instanceof ApiError && error.status >= 500) {
+        this.placeMessage = `Automatisch een adres ophalen lukt momenteel niet (${error.status}). Probeer opnieuw of zoek het adres handmatig.`
       } else {
-        this.placeMessage = error instanceof Error
-          ? error.message
-          : 'Je huidige locatie kon niet worden bepaald. Zoek het adres handmatig.'
+        this.placeMessage = 'Je huidige adres kon niet worden opgehaald. Probeer opnieuw of zoek het adres handmatig.'
       }
     } finally {
       if (!signal.aborted) this.locating = false

@@ -1,11 +1,13 @@
 import { Router } from '@koa/router'
 import type { Context, Next } from 'koa'
-import { jobs, jobsStore, hours, hoursStore, users, usersStore } from './../database/database.js'
+import { jobs, jobsStore, hours, hoursStore, invoices, users, usersStore } from './../database/database.js'
 import { Prestation, WorkLocation } from '../../types/index.js'
 import { verifyJobLocation } from '../helpers/geo.js'
 import { findNearbyPlace, findPlaceLocation } from '../helpers/places.js'
 import { findActiveWorkSession, findOpenPrestationId, hasOverlappingWorkSession, resolveWorkSessionId } from '../helpers/work-sessions.js'
 import { createKeyedQueue } from '../helpers/keyed-queue.js'
+import { getBillableJobHours, linkedInvoiceHours } from '../helpers/invoice-hours.js'
+import { otherJobInvoices } from '../helpers/billable-materials.js'
 
 const router = new Router({
   prefix: '/api/hours'
@@ -119,26 +121,33 @@ const prestationForRoles = (prestation: Prestation, roles: string[] = []): Prest
 router.get('/job/:id', async (ctx) => {
   const jobId = ctx.params.id
   const billableOnly = `${ctx.query.billableOnly || ''}`.toLowerCase() === 'true'
+  const admin = users[ctx.state.userid]?.roles?.includes('admin')
+  if (billableOnly && !admin) {
+    ctx.status = 403
+    ctx.body = { error: 'Alleen beheerders kunnen factureerbare uren bekijken.' }
+    return
+  }
   if (!jobId || !jobs[jobId]) {
     ctx.status = 404
 
     ctx.body = { error: 'Job not found' }
     return
   }
+  if (billableOnly) {
+    ctx.body = Object.fromEntries(Object.entries(getBillableJobHours(hours, jobId, linkedInvoiceHours(otherJobInvoices(invoices, jobId)))).map(([userId, entries]) => [
+      userId, entries.map((prestation) => prestationForRoles(prestation, users[ctx.state.userid]?.roles))
+    ]))
+    return
+  }
   const job = jobs[jobId]
   const jobHoursByUser = job.hours || {}
   const jobHours: { [userId: string]: Prestation[] } = {}
   for (const [userId, prestationIds] of Object.entries(jobHoursByUser)) {
+    if (!admin && userId !== ctx.state.userid) continue
     const userHours = hours[userId] || {}
     jobHours[userId] = prestationIds
       .map((id) => userHours[id] ? ({ id, ...userHours[id] }) : undefined)
-      .filter((prestation): prestation is Prestation & { id: string } => {
-        if (!prestation) return false
-        if (!billableOnly) return true
-        const hasCheckout = typeof prestation.checkout === 'number' && Number.isFinite(prestation.checkout)
-        const notInvoiced = !prestation.invoiceId && !prestation.invoicedAt
-        return hasCheckout && notInvoiced
-      })
+      .filter((prestation): prestation is Prestation & { id: string } => Boolean(prestation))
       .map((prestation) => prestationForRoles(prestation, users[ctx.state.userid]?.roles))
   }
   ctx.status = 200

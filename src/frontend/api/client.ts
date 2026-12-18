@@ -2,7 +2,9 @@ import {
   Job,
   JobNote,
   JobCompletionCheck,
+  JobBillingReview,
   Invoice,
+  InvoiceHourSelection,
   User,
   Company,
   Prestation,
@@ -27,6 +29,7 @@ import {
   invoiceId
 } from '../../types/index.js'
 import type { MaterialDiscountContext } from '../../helpers/material-discount.js'
+import { apiErrorMessage } from '../helpers/api-error-message.js'
 
 interface ApiResponse<T> {
   ok: boolean
@@ -78,17 +81,7 @@ class ApiClient {
     const response = await fetch(url, options)
 
     if (!response.ok) {
-      const responseBody = await response.text().catch(() => '')
-      let message = response.statusText || 'De aanvraag is mislukt'
-      if (responseBody) {
-        try {
-          const parsed = JSON.parse(responseBody) as { message?: string; error?: string }
-          message = parsed.message || parsed.error || message
-        } catch {
-          message = responseBody
-        }
-      }
-      throw new ApiError(message, response.status)
+      throw new ApiError(await apiErrorMessage(response), response.status)
     }
 
     const contentType = response.headers.get('content-type')
@@ -160,11 +153,24 @@ class ApiClient {
     return this.request('GET', `/job/${jobId}/completion-check`)
   }
 
+  async getJobBillingReview(jobId: jobId, signal?: AbortSignal): Promise<JobBillingReview> {
+    return this.request('GET', `/job/${encodeURIComponent(jobId)}/billing-review`, undefined, signal)
+  }
+
   async addJobNote(jobId: string, id: string, text: string): Promise<{ notes: JobNote[] }> {
     return this.request('POST', `/job/${encodeURIComponent(jobId)}/notes`, { id, text })
   }
 
-  async updateJob(jobId: jobId, updates: Omit<Partial<Job>, 'customerId'> & { customerId?: string | null }): Promise<Job> {
+  async setJobMaterialPlacement(jobId: string, index: number, value: boolean | number, expectedUpdatedAt: string): Promise<Job> {
+    return this.request('PATCH', `/job/${encodeURIComponent(jobId)}/material-placement`, {
+      index, expectedUpdatedAt, ...(typeof value === 'number' ? { placedQuantity: value } : { placed: value })
+    })
+  }
+
+  async updateJob(jobId: jobId, updates: Omit<Partial<Job>, 'customerId'> & {
+    customerId?: string | null
+    expectedMaterialsUpdatedAt?: string
+  }): Promise<Job> {
     return this.request('PATCH', `/job/${jobId}`, updates)
   }
 
@@ -178,7 +184,7 @@ class ApiClient {
     return this.request('GET', `/planning?${params.toString()}`)
   }
 
-  async createPlanning(input: Pick<PlanningEntry, 'jobId' | 'userIds' | 'start' | 'end' | 'notes'>) {
+  async createPlanning(input: Pick<PlanningEntry, 'jobId' | 'userIds' | 'start' | 'end' | 'notes'> & { requestId: string }) {
     return this.request<PlanningEntry>('POST', '/planning', input)
   }
 
@@ -232,7 +238,7 @@ class ApiClient {
   }
 
   async createInvoice(
-    invoice: Partial<Invoice> & { company: string; job: string; user: string }
+    invoice: Partial<Invoice> & { company: string; job: string; user: string; hourSelection?: InvoiceHourSelection[] }
   ): Promise<{ uuid: string; content: Invoice }> {
     return this.request('POST', '/invoices', invoice)
   }
@@ -254,8 +260,9 @@ class ApiClient {
     return this.request('POST', '/invoices', { quoteId, company })
   }
 
-  async updateInvoice(invoiceId: invoiceId, updates: Partial<Invoice>): Promise<Invoice> {
-    return this.request('PATCH', `/invoice/${invoiceId}`, updates)
+  async updateInvoice(invoiceId: invoiceId, updates: Partial<Invoice> & { expectedUpdatedAt?: string }): Promise<Invoice> {
+    const { content } = await this.request<{ content: Invoice }>('PATCH', `/invoice/${invoiceId}`, updates)
+    return content
   }
 
   async deleteInvoice(invoiceId: invoiceId): Promise<void> {
@@ -358,8 +365,8 @@ class ApiClient {
     return response.content
   }
 
-  async getAppSettings(): Promise<AppSettings> {
-    return this.request('GET', '/settings')
+  async getAppSettings(signal?: AbortSignal): Promise<AppSettings> {
+    return this.request('GET', '/settings', undefined, signal)
   }
 
   async updateAppSettings(settings: AppSettings): Promise<AppSettings> {

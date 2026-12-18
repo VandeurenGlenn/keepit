@@ -8,6 +8,8 @@ export function mergeMaterialRows<T extends MaterialLine>(current: T[], incoming
     if (!row.name.trim() || !Number.isFinite(row.quantity) || row.quantity <= 0) continue
     const index = result.findIndex((line) => {
       if (line.kind === 'small-materials' || row.kind === 'small-materials') return false
+      if ((line.placed === true) !== (row.placed === true)) return false
+      if (line.placedQuantity || row.placedQuantity) return false
       const article = normalized(row.articleNumber)
       const product = normalized(row.productNumber)
       return normalized(line.articleNumber) === article &&

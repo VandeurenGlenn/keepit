@@ -6,10 +6,11 @@ import '@vandeurenglenn/flex-elements/container.js'
 import './../elements/chip/field.js'
 import { JobsMixin } from '../mixins/jobs.js'
 import { CompaniesMixin } from '../mixins/companies.js'
-import { Invoice, Job, MaterialLine, Prestation, User } from './../../types/index.js'
+import { Invoice, InvoiceHourSelection, Job, MaterialLine, Prestation, User } from './../../types/index.js'
 import { ChipField } from './../elements/chip/field.js'
 import { api } from '../api/client.js'
 import { allocateMaterialDiscount, type MaterialDiscountContext } from '../../helpers/material-discount.js'
+import { billablePrestationDuration, invoiceHoursWithoutLabor, invoiceLaborAmount, millisecondsPerHour, parseHourlyRate } from '../../helpers/invoice-labor.js'
 import mimes from 'mime'
 import './../elements/list/item.js'
 import './../elements/view/header.js'
@@ -35,11 +36,7 @@ const durationToHours = (durationMs: number): string => {
   return `${(durationMs / (1000 * 60 * 60)).toFixed(2)} h`
 }
 
-const prestationDuration = (prestation: Prestation): number => {
-  if (typeof prestation.duration === 'number' && Number.isFinite(prestation.duration)) return prestation.duration
-  if (typeof prestation.checkin !== 'number' || typeof prestation.checkout !== 'number') return 0
-  return Math.max(0, prestation.checkout - prestation.checkin)
-}
+const prestationDuration = billablePrestationDuration
 
 const formatDateTime = (value?: number): string => {
   if (typeof value !== 'number' || !Number.isFinite(value)) return '-'
@@ -54,9 +51,11 @@ export class InvoicesView extends JobsMixin(CompaniesMixin(LiteElement)) {
   @property({ type: Object, consumes: true }) accessor user: User | undefined = undefined
   @property({ type: Object, consumes: true }) accessor companies: Record<string, unknown> = {}
   @property({ type: String }) accessor notes = ''
+  @property({ type: String }) accessor hourlyRateDraft = ''
   @property({ type: Array }) accessor materialSuggestions: MaterialLine[] = []
   @property({ type: Array }) accessor materials: MaterialDraft[] = []
   @property({ type: Object }) accessor billableHours: HoursByUser = {}
+  @property({ type: Object }) accessor selectedHourKeys = new Set<string>()
   @property({ type: Object }) accessor hourUsers: Record<string, User> = {}
   @property({ type: Object }) accessor openHourUsers: Record<string, boolean> = {}
   @property({ type: Boolean }) accessor openMaterials = false
@@ -134,6 +133,9 @@ export class InvoicesView extends JobsMixin(CompaniesMixin(LiteElement)) {
       .billing-summary > div { flex:1 1 140px; padding:10px 12px; border:1px solid var(--app-border); border-radius:10px; }
       .billing-summary dt { color:var(--md-sys-color-on-surface-variant); font-size:.72rem; }
       .billing-summary dd { margin:4px 0 0; font-weight:650; font-variant-numeric:tabular-nums; }
+      .hourly-rate { display:grid; gap:5px; max-width:280px; }
+      .hourly-rate input { box-sizing:border-box; width:100%; min-height:42px; padding:0 10px; border:1px solid var(--app-border); border-radius:var(--app-radius-control); background:var(--app-panel-strong); color:inherit; font:inherit; }
+      .hourly-rate small { color:var(--md-sys-color-on-surface-variant); }
       @media(max-width:640px) { .invoice-selection { grid-template-columns:minmax(0,1fr); } }
 
       .workspace-head,
@@ -627,6 +629,7 @@ export class InvoicesView extends JobsMixin(CompaniesMixin(LiteElement)) {
     this.billableMaterials = []
     this.materialDiscount = undefined
     this.billableHours = {}
+    this.selectedHourKeys = new Set()
     this.hourUsers = {}
     this.openHourUsers = {}
     this.resetMaterials()
@@ -745,10 +748,49 @@ export class InvoicesView extends JobsMixin(CompaniesMixin(LiteElement)) {
     }
   }
 
+  get availableHours(): InvoiceHourSelection[] {
+    return Object.entries(this.billableHours).flatMap(([userId, entries]) => entries.flatMap((entry) =>
+      entry.id && entry.checkout !== undefined
+        ? [{ userId, id: entry.id, checkin: entry.checkin, checkout: entry.checkout, duration: prestationDuration(entry) }]
+        : []
+    ))
+  }
+
+  hourKey(userId: string, id?: string) { return JSON.stringify([userId, id]) }
+
+  setHourChecked(userId: string, id: string | undefined, checked: boolean) {
+    if (!id) return
+    const keys = new Set(this.selectedHourKeys)
+    if (checked) keys.add(this.hourKey(userId, id))
+    else keys.delete(this.hourKey(userId, id))
+    this.selectedHourKeys = keys
+  }
+
+  get selectedHours() { return this.availableHours.filter((row) => this.selectedHourKeys.has(this.hourKey(row.userId, row.id))) }
+
   get totalBillableDuration(): number {
-    return Object.values(this.billableHours)
-      .flatMap((prestations) => prestations)
-      .reduce((sum, prestation) => sum + prestationDuration(prestation), 0)
+    return this.selectedHours.reduce((sum, row) => sum + row.duration, 0)
+  }
+
+  async refreshBillableHours() {
+    const job = this.billingJob
+    if (!job || this.billingLoading || this.savingInvoice) return
+    const previous = new Map(this.selectedHours.map(row => [this.hourKey(row.userId, row.id), JSON.stringify(row)]))
+    const request = ++this.billingRequest
+    const current = () => this.isConnected && this.addingInvoice && request === this.billingRequest
+    this.billingLoading = true
+    try {
+      const hours = await api.getJobHours(job, true)
+      if (!current()) return
+      this.billableHours = hours
+      this.selectedHourKeys = new Set(this.availableHours.flatMap(row => {
+        const key = this.hourKey(row.userId, row.id)
+        return previous.get(key) === JSON.stringify(row) ? [key] : []
+      }))
+      if (this.selectedHourKeys.size < previous.size) showToast('Gewijzigde of niet meer beschikbare uren zijn uit je selectie gehaald.')
+      void this.loadHourUsers(Object.keys(hours), current)
+    } catch { if (current()) showToast('De uren konden niet vernieuwd worden.') }
+    finally { if (current()) this.billingLoading = false }
   }
 
   applyPrefilledJob = async () => {
@@ -767,6 +809,7 @@ export class InvoicesView extends JobsMixin(CompaniesMixin(LiteElement)) {
     this.resetMaterials()
     this.openMaterials = false
     this.billableHours = {}
+    this.selectedHourKeys = new Set()
     this.hourUsers = {}
     this.openHourUsers = {}
     if (jobId) await this.applyPrefilledJob()
@@ -889,9 +932,11 @@ export class InvoicesView extends JobsMixin(CompaniesMixin(LiteElement)) {
     this.billableMaterials = []
     this.materialDiscount = undefined
     this.billableHours = {}
+    this.selectedHourKeys = new Set()
     this.hourUsers = {}
     this.openHourUsers = {}
     this.invoiceKind = 'standard'
+    this.hourlyRateDraft = ''
     this.resetMaterials()
   }
 
@@ -907,6 +952,14 @@ export class InvoicesView extends JobsMixin(CompaniesMixin(LiteElement)) {
     if (!selectedJob) return showToast('Kies een job voor deze factuur.')
     if (!this.notes) this.notes = 'Geen notities'
     if (!selectedCompany) return showToast('Kies een klant.')
+    const hourSelection = this.selectedHours
+    const hasBillableHours = hourSelection.length > 0
+    const hourlyRate = hasBillableHours ? parseHourlyRate(this.hourlyRateDraft) : undefined
+    if (hasBillableHours && hourlyRate === undefined) {
+      this.shadowRoot?.getElementById('invoice-hourly-rate')?.focus()
+      return showToast('Vul een tarief in, of vink de uren uit om ze later te factureren.')
+    }
+    if (hourlyRate === 0 && !await confirmAction({ title: 'Geselecteerde uren voor €0 boeken?', message: 'Deze uren worden afgesloten voor facturatie. Vink ze uit als je ze later wilt aanrekenen.', confirmLabel: 'Uren boeken voor €0' })) return
 
     const _date = new Date()
     const date = _date.toISOString()
@@ -928,7 +981,7 @@ export class InvoicesView extends JobsMixin(CompaniesMixin(LiteElement)) {
         invoiceImages = await api.uploadInvoiceFile(formData)
       }
 
-      const invoice: Invoice & { notes: string } = {
+      const invoice: Invoice & { notes: string; hourSelection: InvoiceHourSelection[] } = {
         name: invoiceName,
         description: jobName ? `Factuur voor ${jobName}` : 'Factuur',
         invoiceImages,
@@ -939,6 +992,8 @@ export class InvoicesView extends JobsMixin(CompaniesMixin(LiteElement)) {
         updatedAt: date,
         notes: this.notes,
         materials,
+        hourlyRate,
+        hourSelection,
         kind: this.invoiceKind
       }
 
@@ -947,7 +1002,7 @@ export class InvoicesView extends JobsMixin(CompaniesMixin(LiteElement)) {
       this.invoices[data.uuid] = data.content
       this.closeInvoiceForm()
       this.requestRender()
-      showToast('Factuur bewaard.')
+      showToast('Conceptfactuur bewaard. Er is niets verstuurd.')
     } catch (error) {
       console.error('Error saving invoice:', error)
       showToast(error instanceof Error ? error.message : 'De factuur kon niet bewaard worden.')
@@ -957,6 +1012,9 @@ export class InvoicesView extends JobsMixin(CompaniesMixin(LiteElement)) {
   }
 
   renderAddInvoice() {
+    const durationMs = this.totalBillableDuration
+    const rate = parseHourlyRate(this.hourlyRateDraft)
+    const labor = rate === undefined ? undefined : invoiceLaborAmount(durationMs, rate)
     const discountedMaterials = this.materialDiscount
       ? Math.max(0, this.materialsTotal - allocateMaterialDiscount(this.materialsTotal, this.materialDiscount))
       : this.materialsTotal
@@ -991,17 +1049,11 @@ export class InvoicesView extends JobsMixin(CompaniesMixin(LiteElement)) {
         <span class="panel-kicker">Facturatie</span>
           <div class="panel-title-row">
             <div class="panel-title-wrap">
-              <h2 class="panel-title">Nieuwe factuur</h2>
+              <h2 class="panel-title">Nieuwe conceptfactuur</h2>
               <p class="panel-description">Controleer de job, klant, factureerbare uren en resterende materialen.</p>
             </div>
             <div class="form-actions">
               <button ?disabled=${this.savingInvoice} @click=${() => this.closeInvoiceForm()}>Annuleren</button>
-              <button
-                class="primary"
-                ?disabled=${this.savingInvoice || this.billingLoading || this.billingLoadFailed}
-                @click=${() => this._saveInvoice()}>
-                ${this.savingInvoice ? 'Bewaren…' : 'Factuur bewaren'}
-              </button>
             </div>
           </div>
         </div>
@@ -1048,10 +1100,73 @@ export class InvoicesView extends JobsMixin(CompaniesMixin(LiteElement)) {
             ></chip-field></div>
           </div>
 
-          ${this.billingJob && !this.billingLoading && !this.billingLoadFailed ? html`<dl class="billing-summary">
-            <div><dt>Factureerbare uren</dt><dd>${(this.totalBillableDuration / 3_600_000).toLocaleString('nl-BE', { maximumFractionDigits: 2 })} u</dd></div>
-            <div><dt>Materialen${this.materialDiscount?.rate ? ' na materiaalkorting' : ''} · excl. btw</dt><dd>${euro.format(discountedMaterials)}</dd></div>
-          </dl>` : ''}
+          <div class="materials-panel">
+            <div class="materials-header">
+              <h3>Uren op deze factuur</h3>
+              <button type="button" class="hours-user-toggle" ?disabled=${this.savingInvoice || this.billingLoading || !this.billingJob}
+                @click=${() => void this.refreshBillableHours()}>Uren vernieuwen</button>
+            </div>
+
+            ${this.billingLoading || this.billingLoadFailed ? '' : Object.keys(this.billableHours).length === 0
+              ? html`<div class="material-summary">Geen factureerbare uren voor deze job.</div>`
+              : html`
+                  <p class="material-summary">Niet aangevinkte uren blijven beschikbaar voor een volgende factuur.</p>
+                  <div class="form-actions">
+                    <button type="button" ?disabled=${this.savingInvoice} @click=${() => {
+                      this.selectedHourKeys = new Set(this.availableHours.map(row => this.hourKey(row.userId, row.id)))
+                    }}>Alles selecteren</button>
+                    <button type="button" ?disabled=${this.savingInvoice} @click=${() => { this.selectedHourKeys = new Set() }}>Selectie wissen</button>
+                  </div>
+                  ${Object.entries(this.billableHours).map(([userId, prestations]) => {
+                    const personTotal = prestations.reduce((sum, prestation) => sum + prestationDuration(prestation), 0)
+                    const isOpen = Boolean(this.openHourUsers[userId])
+
+                    return html`
+                      <div class="materials-panel">
+                        <div class="hours-user-header">
+                          <div class="hours-user-title">
+                            <strong>${this.hourUsers[userId]?.name || userId}</strong>
+                            <span class="hours-user-total">${durationToHours(personTotal)}</span>
+                          </div>
+                          <button
+                            type="button"
+                            class="hours-user-toggle"
+                            @click=${() => this.toggleBillableHours(userId)}>
+                            ${isOpen ? 'Verberg uren' : 'Toon uren'}
+                          </button>
+                        </div>
+                        ${isOpen
+                          ? html`${prestations.map(
+                              (prestation) => html`
+                                <div class="material-row">
+                                  <label><input type="checkbox" ?disabled=${this.savingInvoice || !prestation.id}
+                                    .checked=${this.selectedHourKeys.has(this.hourKey(userId, prestation.id))}
+                                    @change=${(event: Event) => this.setHourChecked(userId, prestation.id, (event.target as HTMLInputElement).checked)}>
+                                    Meetellen</label>
+                                  <div>${formatDateTime(Number(prestation.checkin))}</div>
+                                  <div>${formatDateTime(Number(prestation.checkout))}</div>
+                                  <div>${durationToHours(prestationDuration(prestation))}</div>
+                                </div>
+                              `
+                            )}`
+                          : null}
+                      </div>
+                    `
+                  })}
+
+                  <div class="material-summary">Geselecteerd: ${this.selectedHours.length} · ${durationToHours(this.totalBillableDuration)}</div>
+                `}
+          </div>
+
+          ${this.billingJob && !this.billingLoading && !this.billingLoadFailed ? html`
+          ${this.selectedHours.length > 0 ? html`<label class="hourly-rate" for="invoice-hourly-rate">
+            Uurtarief (€/uur, excl. btw)
+            <input id="invoice-hourly-rate" type="text" inputmode="decimal" placeholder="bv. 65,00"
+              .value=${this.hourlyRateDraft} ?disabled=${this.savingInvoice} aria-describedby="invoice-rate-hint"
+              @input=${(event: Event) => { this.hourlyRateDraft = (event.target as HTMLInputElement).value }}>
+            <small id="invoice-rate-hint">Vink uren uit om ze later te factureren. Bij €0 worden de gekozen uren wel als gefactureerd geboekt.</small>
+          </label>` : ''}
+          ` : ''}
 
           <label class="invoice-kind-field">Factuurtype
             <select .value=${this.invoiceKind} @change=${(event: Event) => (this.invoiceKind = (event.target as HTMLSelectElement).value as 'standard' | 'interim' | 'final')}>
@@ -1059,12 +1174,13 @@ export class InvoicesView extends JobsMixin(CompaniesMixin(LiteElement)) {
               <option value="interim">Tussenfactuur</option>
               <option value="final">Eindfactuur</option>
             </select>
+            <small>Het type verandert je selectie niet. Alleen gekozen uren en getoonde materialen gaan mee.</small>
           </label>
 
           <div class="materials-panel">
             <div class="materials-header">
               <div class="materials-header-meta">
-                <h3>Gebruikte materialen</h3>
+                <h3>Materialen op deze factuur</h3>
                 <span class="materials-total-inline">Totaal € ${this.materialsTotal.toFixed(2)}</span>
                 ${this.materialDiscount?.rate ? html`<span class="materials-total-inline">
                   Na materiaalkorting (${this.materialDiscount.rate}%): €
@@ -1191,51 +1307,6 @@ export class InvoicesView extends JobsMixin(CompaniesMixin(LiteElement)) {
               : null}
           </div>
 
-          <div class="materials-panel">
-            <div class="materials-header">
-              <h3>Factureerbare uren</h3>
-            </div>
-
-            ${this.billingLoading || this.billingLoadFailed ? '' : Object.keys(this.billableHours).length === 0
-              ? html`<div class="material-summary">Geen factureerbare uren voor deze job.</div>`
-              : html`
-                  ${Object.entries(this.billableHours).map(([userId, prestations]) => {
-                    const personTotal = prestations.reduce((sum, prestation) => sum + prestationDuration(prestation), 0)
-                    const isOpen = Boolean(this.openHourUsers[userId])
-
-                    return html`
-                      <div class="materials-panel">
-                        <div class="hours-user-header">
-                          <div class="hours-user-title">
-                            <strong>${this.hourUsers[userId]?.name || userId}</strong>
-                            <span class="hours-user-total">${durationToHours(personTotal)}</span>
-                          </div>
-                          <button
-                            type="button"
-                            class="hours-user-toggle"
-                            @click=${() => this.toggleBillableHours(userId)}>
-                            ${isOpen ? 'Verberg uren' : 'Toon uren'}
-                          </button>
-                        </div>
-                        ${isOpen
-                          ? html`${prestations.map(
-                              (prestation) => html`
-                                <div class="material-row">
-                                  <div>${formatDateTime(Number(prestation.checkin))}</div>
-                                  <div>${formatDateTime(Number(prestation.checkout))}</div>
-                                  <div>${durationToHours(prestationDuration(prestation))}</div>
-                                </div>
-                              `
-                            )}`
-                          : null}
-                      </div>
-                    `
-                  })}
-
-                  <div class="material-summary">Totaal uren: ${durationToHours(this.totalBillableDuration)}</div>
-                `}
-          </div>
-
           <section class="attachment-panel" aria-labelledby="invoice-attachment-heading">
             <h3 id="invoice-attachment-heading">Bijlage <small>· Optioneel</small></h3>
             <p aria-live="polite">${this.attachment?.name || 'Voeg een foto of PDF toe (max. 20 MB).'}</p>
@@ -1250,9 +1321,21 @@ export class InvoicesView extends JobsMixin(CompaniesMixin(LiteElement)) {
 
           <md-outlined-text-field
             class="notes-field"
-            label="Notities"
+            label="Interne notities"
             @input=${(e: Event) => { this.notes = (e.target as HTMLInputElement).value }}>
           </md-outlined-text-field>
+          ${this.billingJob && !this.billingLoading && !this.billingLoadFailed ? html`
+          <dl class="billing-summary">
+            <div><dt>Geselecteerde uren</dt><dd>${(durationMs / millisecondsPerHour).toLocaleString('nl-BE', { maximumFractionDigits: 2 })} u</dd></div>
+            <div><dt>Blijft open</dt><dd>${durationToHours(this.availableHours.reduce((sum, row) => sum + row.duration, 0) - durationMs)}</dd></div>
+            <div><dt>Werkuren · excl. btw</dt><dd>${durationMs > 0 && labor === undefined ? 'Vul een uurtarief in' : euro.format(labor ?? 0)}</dd></div>
+            <div><dt>Materialen${this.materialDiscount?.rate ? ' na materiaalkorting' : ''} · excl. btw</dt><dd>${euro.format(discountedMaterials)}</dd></div>
+            <div><dt>Totaal excl. btw</dt><dd>${durationMs > 0 && labor === undefined ? '–' : euro.format(discountedMaterials + (labor ?? 0))}</dd></div>
+          </dl>` : ''}
+          <div class="form-actions">
+            <button type="button" class="primary" ?disabled=${!this.billingJob || this.savingInvoice || this.billingLoading || this.billingLoadFailed}
+              @click=${() => this._saveInvoice()}>${this.savingInvoice ? 'Bewaren…' : 'Concept bewaren'}</button>
+          </div>
         </div>
       </section>
     `
@@ -1313,9 +1396,11 @@ export class InvoicesView extends JobsMixin(CompaniesMixin(LiteElement)) {
                           <strong>${invoice?.name || 'Naamloze factuur'}</strong>
                           <span>${job?.name || company?.name || 'Niet gekoppeld'} · ${date}</span>
                           <span class="invoice-type">${type}</span>
+                          ${invoice.status === 'draft' ? html`<span class="invoice-type">Concept</span>` : invoice.status === 'finalized' ? html`<span class="invoice-type">Definitief</span>` : ''}
+                          ${invoiceHoursWithoutLabor(invoice) ? html`<span class="invoice-type">Controleer werkbedrag</span>` : ''}
                         </span>
                       </a>
-                      <button class="invoice-delete" aria-label="Factuur verwijderen" @click=${() => this._deleteInvoice(key)}><custom-icon icon="delete"></custom-icon></button>
+                      ${invoice.status !== 'finalized' ? html`<button class="invoice-delete" aria-label="Factuur verwijderen" @click=${() => this._deleteInvoice(key)}><custom-icon icon="delete"></custom-icon></button>` : ''}
                     </article>`
                   })}
                 </div>`

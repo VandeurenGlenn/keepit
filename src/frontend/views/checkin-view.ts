@@ -24,12 +24,11 @@ export class CheckinView extends JobsMixin(LiteElement) {
   @property({ type: Boolean }) accessor submitting = false
   @property({ type: Boolean }) accessor queued = false
 
-  date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Brussels' }).format(new Date())
+  date = new Intl.DateTimeFormat('sv-SE').format(new Date())
 
   time = new Date().toLocaleTimeString('nl-BE', {
     hour: '2-digit',
     minute: '2-digit',
-    timeZone: 'Europe/Brussels',
     hour12: false
   })
 
@@ -44,7 +43,8 @@ export class CheckinView extends JobsMixin(LiteElement) {
     if (!user?.id || this.submitting || this.success) return
     const job = this.select.value
     if (!this.select.reportValidity()) return
-    const timestamp = new Date(`${this.dateInput.value}T${this.timeInput.value}`).getTime()
+    const manualTime = this.dateInput.closest('details')?.open
+    const timestamp = manualTime ? new Date(`${this.dateInput.value}T${this.timeInput.value}`).getTime() : Date.now()
     if (!Number.isFinite(timestamp)) { this.error = 'Kies een geldige datum en tijd.'; return }
     const requestId = crypto.randomUUID()
     this.error = ''
@@ -96,8 +96,8 @@ export class CheckinView extends JobsMixin(LiteElement) {
     if (this.user?.currentJob) {
       return html`
         <error-animation
-          message="Je bent nog ingecheckt op een andere job."
-          .action=${{ label: 'Ga naar checkout', href: `#!/checkout?job=${this.user.currentJob}` }}></error-animation>
+          message="Er loopt al werk op een job. Stop die job voor je een andere start."
+          .action=${{ label: 'Stop actieve job', href: '#!/checkout' }}></error-animation>
       `
     }
     const requested = new URLSearchParams(location.hash.split('?')[1]).get('job')
@@ -105,20 +105,20 @@ export class CheckinView extends JobsMixin(LiteElement) {
     const preselected = jobs.some(([id]) => id === requested) ? requested : ''
     return html`
       <view-header
-        title="Check-in"
-        description="Start je werkdag op de juiste job."
+        title="Start werk"
+        description="Bevestig op welke job je begint."
         icon="arrow_downward"></view-header>
 
       <form class="form-panel" aria-busy=${this.submitting} @submit=${(event: Event) => { event.preventDefault(); void this._addCheckin() }}>
-        <h2 class="form-heading">Werkdag starten</h2>
-        <p class="form-description">
-          Kies datum, tijd en job. De check-in wordt meteen gekoppeld aan je huidige sessie.
-        </p>
+        <p class="form-description">Zonder aanpassing registreert Keepit het moment waarop je bevestigt.</p>
 
-        <div class="session-time">
-          <label class="field">Datum<input type="date" required value=${this.date}></label>
-          <label class="field">Starttijd<input type="time" required value=${this.time}></label>
-        </div>
+        <details class="session-time-options">
+          <summary>Tijd aanpassen</summary>
+          <div class="session-time">
+            <label class="field">Datum<input type="date" value=${this.date}></label>
+            <label class="field">Starttijd<input type="time" value=${this.time}></label>
+          </div>
+        </details>
 
         <label class="field"
           >Job<select required>
@@ -134,7 +134,7 @@ export class CheckinView extends JobsMixin(LiteElement) {
         <button type="submit"
           class="primary"
           ?disabled=${this.submitting || !jobs.length}>
-          ${this.submitting ? 'Bezig met starten…' : 'Start deze job'}
+          ${this.submitting ? 'Bezig met starten…' : 'Start werk'}
         </button>
         </div>
       </form>

@@ -16,6 +16,7 @@
     "watch": "cross-env NODE_ENV=development &&rollup -c -w",
     "start": "node ./scripts/start-server.mjs",
     "test": "node --test src/**/*.test.ts",
+    "test:browser": "node ./scripts/test-workflows-browser.mjs",
     "keepit": "node ./server/cli.js",
     "sync": "node ./server/cli.js sync",
     "images:cache": "node ./server/cli.js images",

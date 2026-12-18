@@ -3,7 +3,11 @@ import { opendir, mkdir } from 'fs/promises'
 import { relative, sep } from 'node:path'
 import { invoices, invoicesStore, hours, hoursStore, companies, jobs, quotes } from '../database/database.js'
 import multer from '@koa/multer'
-import { Invoice, InvoiceHourLine, MaterialLine } from '../../types/index.js'
+import { Invoice, MaterialLine } from '../../types/index.js'
+import { getBillableJobHours, linkedInvoiceHours } from '../helpers/invoice-hours.js'
+import { invoiceDuration, invoiceLaborAmount, normalizeHourlyRate, selectInvoiceHours } from '../../helpers/invoice-labor.js'
+import { requireAdmin } from '../helpers/admin-access.js'
+import { hasRole } from '../helpers/roles.js'
 import { readDescoCatalog, syncDescoCatalogWithTracking } from '../helpers/desco.js'
 import {
   readAlelekCatalog,
@@ -52,41 +56,6 @@ const router = new Router({
 })
 
 
-const collectBillableHoursForJob = (jobId: string): InvoiceHourLine[] => {
-  if (!jobId) return []
-
-  const lines: InvoiceHourLine[] = []
-
-  for (const [userId, userHours] of Object.entries(hours)) {
-    const prestationIds: string[] = []
-    let totalDuration = 0
-
-    for (const [prestationId, prestation] of Object.entries(userHours || {})) {
-      const isOnJob = prestation?.jobId === jobId
-      const hasCheckout = typeof prestation?.checkout === 'number' && Number.isFinite(prestation.checkout)
-      const notInvoiced = !prestation?.invoiceId && !prestation?.invoicedAt
-      if (!isOnJob || !hasCheckout || !notInvoiced) continue
-
-      const duration =
-        typeof prestation.duration === 'number' && Number.isFinite(prestation.duration)
-          ? prestation.duration
-          : Math.max(0, Number(prestation.checkout) - Number(prestation.checkin))
-
-      prestationIds.push(prestationId)
-      totalDuration += Number.isFinite(duration) ? duration : 0
-    }
-
-    if (prestationIds.length > 0) {
-      lines.push({
-        userId,
-        prestationIds,
-        totalDuration
-      })
-    }
-  }
-
-  return lines
-}
 
 type ForceSyncContext = {
   query: Record<string, unknown>
@@ -103,13 +72,13 @@ const isForceSync = (ctx: ForceSyncContext): boolean => {
   return body.force === true || body.force === 'true' || body.force === '1'
 }
 
-router.get('/', async (ctx) => {
+router.get('/', requireAdmin, async (ctx) => {
   ctx.body = invoices
   ctx.status = 200
   ctx.set('Content-Type', 'application/json')
 })
 
-router.get('/billable/:jobId', async (ctx) => {
+router.get('/billable/:jobId', requireAdmin, async (ctx) => {
   const jobId = ctx.params.jobId
   if (!jobs[jobId]) {
     ctx.status = 404
@@ -168,7 +137,12 @@ router.get('/materials', async (ctx) => {
     })
   }
 
-  for (const invoice of Object.values(invoices)) {
+  if (!hasRole(ctx.state.userid, 'admin') && !company) {
+    for (const job of Object.values(jobs)) for (const material of job.materials || []) {
+      if (material.kind !== 'small-materials') setLine(material)
+    }
+  }
+  for (const invoice of hasRole(ctx.state.userid, 'admin') ? Object.values(invoices) : []) {
     if (company && invoice.company !== company) continue
     const materials = Array.isArray(invoice.materials) ? invoice.materials : []
 
@@ -212,7 +186,7 @@ router.get('/materials/desco', async (ctx) => {
   ctx.set('Content-Type', 'application/json')
 })
 
-router.post('/materials/desco/sync', async (ctx) => {
+router.post('/materials/desco/sync', requireAdmin, async (ctx) => {
   try {
     const forced = isForceSync(ctx)
     if (!forced && !(await shouldSyncDesco())) {
@@ -257,7 +231,7 @@ router.get('/materials/alelek', async (ctx) => {
   ctx.set('Content-Type', 'application/json')
 })
 
-router.post('/materials/alelek/sync', async (ctx) => {
+router.post('/materials/alelek/sync', requireAdmin, async (ctx) => {
   try {
     const forced = isForceSync(ctx)
     if (!forced && !(await shouldSyncAlelek())) {
@@ -295,7 +269,7 @@ router.post('/materials/alelek/sync', async (ctx) => {
   }
 })
 
-router.post('/materials/alelek/sync-scraper', async (ctx) => {
+router.post('/materials/alelek/sync-scraper', requireAdmin, async (ctx) => {
   try {
     const forced = isForceSync(ctx)
     if (!forced && !(await shouldSyncAlelek())) {
@@ -358,7 +332,7 @@ async function saveQuoteInvoice(uuid: string) {
   unsavedQuoteInvoices.delete(uuid)
 }
 
-router.post('/', async (ctx, next) => {
+router.post('/', requireAdmin, async (ctx, next) => {
   const body = ctx.request.body as { quoteId?: unknown } | undefined
   const quoteId = typeof body?.quoteId === 'string' ? body.quoteId.trim() : ''
   if (!quoteId) return next()
@@ -375,9 +349,10 @@ router.post('/', async (ctx, next) => {
     notes?: string
     uuid?: string
     materials?: unknown
-    hours?: unknown
+    hourSelection?: unknown
     quoteId?: string
     laborAmount?: number
+    hourlyRate?: unknown
     discountAmount?: number
     vatRate?: number
     kind?: 'standard' | 'interim' | 'final'
@@ -398,6 +373,11 @@ router.post('/', async (ctx, next) => {
       ctx.body = { content, uuid: existingId, reused: true }
       return
     }
+    if (quote.status !== 'approved') {
+      ctx.status = 409
+      ctx.body = { error: 'Keur de offerte goed voor je ze omzet naar een factuur.' }
+      return
+    }
     if (!body.company || !Object.hasOwn(companies, body.company) || companies[body.company].relationshipType === 'supplier') {
       ctx.status = 400
       ctx.body = { error: 'Kies een geldige klant voor deze offerte.' }
@@ -411,7 +391,7 @@ router.post('/', async (ctx, next) => {
   }
   const { name, description, invoiceImages, company, job, user, notes } = quote ? {
     name: quote.name,
-    description: quote.description || quote.notes || quote.name,
+    description: quote.description || quote.name,
     invoiceImages: [],
     company: body.company,
     job: quote.jobId,
@@ -435,8 +415,27 @@ router.post('/', async (ctx, next) => {
     ctx.body = { error: 'Kies een bestaande job voor de factuur.' }
     return
   }
-  const hoursSnapshot = job ? collectBillableHoursForJob(job) : []
   const others = otherJobInvoices(invoices, job)
+  const hoursSnapshot = quote ? [] : selectInvoiceHours(getBillableJobHours(hours, job, linkedInvoiceHours(others)), body.hourSelection)
+  if (!hoursSnapshot) {
+    ctx.status = 409
+    ctx.body = { error: 'Een geselecteerde registratie is intussen gewijzigd of gefactureerd. Vernieuw de uren en controleer je selectie.' }
+    return
+  }
+  const durationMs = invoiceDuration(hoursSnapshot)
+  const hourlyRate = quote ? undefined : normalizeHourlyRate(body.hourlyRate)
+  const fixedLaborAmount = Number(quote ? quote.laborAmount : body.laborAmount)
+  const fixedLabor = Number.isFinite(fixedLaborAmount) ? Math.max(0, fixedLaborAmount) : 0
+  if (!quote && body.hourlyRate !== undefined && hourlyRate === undefined) {
+    ctx.status = 400
+    ctx.body = { error: 'Geef een geldig uurtarief op met maximaal twee decimalen.' }
+    return
+  }
+  if (!quote && durationMs > 0 && hourlyRate === undefined && !fixedLabor) {
+    ctx.status = 400
+    ctx.body = { error: 'Vul een uurtarief in voor de factureerbare uren. Vul 0 in als je ze niet aanrekent.' }
+    return
+  }
   const jobMaterials = jobs[job].materials || []
   const overbilled = findMaterialOverbilling(materials, jobMaterials, collectRemainingMaterials(
     jobMaterials, others.flatMap((invoice) => invoice.materials || [])
@@ -462,8 +461,11 @@ router.post('/', async (ctx, next) => {
     materials,
     hours: hoursSnapshot,
     kind: !quote && (body.kind === 'interim' || body.kind === 'final') ? body.kind : 'standard',
+    status: 'draft',
+    billingCustomer: { name: companies[company].name, address: companies[company].place?.formattedAddress },
     quoteId,
-    laborAmount: Math.max(0, Number(quote ? quote.laborAmount : body.laborAmount) || 0),
+    ...(hourlyRate !== undefined && { hourlyRate }),
+    laborAmount: hourlyRate === undefined ? fixedLabor : invoiceLaborAmount(durationMs, hourlyRate),
     discountAmount: Math.max(0, Number(quote ? quote.discountAmount : body.discountAmount) || 0),
     // An accepted quote has its own negotiated amounts; do not stack the job discount.
     ...(!quote && {
@@ -491,7 +493,7 @@ router.post('/', async (ctx, next) => {
   ctx.set('Content-Type', 'application/json')
 })
 
-router.delete('/:uuid', async (ctx) => {
+router.delete('/:uuid', requireAdmin, async (ctx) => {
   const uuid = ctx.params.uuid
   if (!uuid) {
     ctx.status = 400
@@ -502,6 +504,11 @@ router.delete('/:uuid', async (ctx) => {
   if (!invoice) {
     ctx.status = 404
     ctx.body = { error: 'Factuur niet gevonden.' }
+    return
+  }
+  if (invoice.status === 'finalized') {
+    ctx.status = 409
+    ctx.body = { error: 'Een definitieve factuur kan niet verwijderd worden.' }
     return
   }
   for (const line of invoice.hours || []) {
@@ -518,7 +525,7 @@ router.delete('/:uuid', async (ctx) => {
   ctx.status = 204
 })
 
-router.post('/upload', upload.array('files'), async (ctx) => {
+router.post('/upload', requireAdmin, upload.array('files'), async (ctx) => {
   const files = (ctx.files || []) as Array<{ path: string }>
   if (!files || files.length === 0) {
     ctx.status = 400
