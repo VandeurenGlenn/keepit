@@ -7,7 +7,8 @@
   },
   "oidc": {
     "keepitUrl": "",
-    "cadleUrl": ""
+    "cadleUrl": "",
+    "assetsUrl": ""
   },
   "google": {
     "placesApiKey": ""

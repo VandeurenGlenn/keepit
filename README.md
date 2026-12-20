@@ -434,3 +434,14 @@ Cadle web moet als publieke OpenID Connect-client worden aangesloten:
 
 Lokale protocoltest met gesimuleerde Google-aanmelding:
 `node scripts/test-cadle-oidc.mjs`.
+
+
+### Dimac Assets aanmelden via Keepit
+
+Voeg optioneel `"assetsUrl": "https://beheer-assets.dimac.be"` toe aan het
+`oidc`-blok, samen met `"keepitUrl": "https://keepit.dimac.be"`. De instelling
+`cadleUrl` is onafhankelijk. Voor Dimac Assets gebruikt Keepit client-ID
+`dimac-assets-web`, scope `openid` en de exacte callback
+`https://beheer-assets.dimac.be/api/keepit/callback`. Elke client heeft eigen
+redirect- en origin-controles. Keepit geeft het account-ID door. Dimac Assets
+bepaalt zelf wie toegang krijgt tot een bibliotheek.
