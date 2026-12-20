@@ -27,8 +27,11 @@ const { createCadleOidc } = await import('../src/server/helpers/cadle-oidc.ts')
 assert.equal(parseCadleOidcConfig(undefined), undefined)
 assert.throws(() => parseCadleOidcConfig({ keepitUrl: 'https://keepit.example', cadleUrl: 'http://cadle.example' }))
 assert.throws(() => parseCadleOidcConfig({ keepitUrl: 'https://keepit.example', cadleUrl: 'https://keepit.example/cadle' }))
-const settings = parseCadleOidcConfig({ keepitUrl: 'https://keepit.example', cadleUrl: 'https://cadle.example/app' })
-assert.equal(settings.redirectUri, 'https://cadle.example/app/auth/keepit/callback')
+const settings = parseCadleOidcConfig({ keepitUrl: 'https://keepit.example', cadleUrl: 'https://cadle.example/app', assetsUrl: 'https://assets.example' })
+const [cadle, assets] = settings.clients
+assert.equal(cadle.redirectUri, 'https://cadle.example/app/auth/keepit/callback')
+assert.equal(assets.redirectUri, 'https://assets.example/api/keepit/callback')
+assert.equal(parseCadleOidcConfig({ keepitUrl: 'https://keepit.example', assetsUrl: 'https://assets.example' }).clients.length, 1)
 const directory = await mkdtemp(join(tmpdir(), 'keepit-oidc-'))
 let server
 try {
@@ -66,6 +69,7 @@ try {
             status: res.statusCode,
             headers: new Headers(res.headersDistinct ? Object.entries(res.headersDistinct).flatMap(([name, values]) =>
               values.map(value => [name, value])) : []),
+            text: () => Buffer.concat(parts).toString(),
             json: () => JSON.parse(Buffer.concat(parts).toString())
           })
         } catch (error) { reject(error) }
@@ -92,12 +96,14 @@ try {
   const authorization = {
     client_id: 'cadle-web', scope: 'openid', response_type: 'code', nonce, state: 'test-state',
     code_challenge_method: 'S256', code_challenge: createHash('sha256').update(verifier).digest('base64url'),
-    redirect_uri: settings.redirectUri
+    redirect_uri: cadle.redirectUri
   }
   const authorize = (params = {}) => request('/oidc/authorize?' + new URLSearchParams({ ...authorization, ...params }))
   const wrongRedirect = await authorize({ redirect_uri: 'https://wrong.example/callback' })
   assert.equal(wrongRedirect.status, 400)
   assert.equal(wrongRedirect.headers.get('location'), null)
+  const assetWrongRedirect = await authorize({ client_id: assets.clientId, redirect_uri: cadle.redirectUri })
+  assert.equal(assetWrongRedirect.status, 400)
   const missingPkce = await authorize({ code_challenge_method: '', code_challenge: '' })
   assert.equal(new URL(missingPkce.headers.get('location')).searchParams.get('error'), 'invalid_request')
 
@@ -123,19 +129,19 @@ try {
   const consentResult = await request(consent, { form: { decision: 'allow' }, origin: issuer })
   const resumed = await request(consentResult.headers.get('location'))
   const callback = new URL(resumed.headers.get('location'))
-  assert.equal(callback.origin + callback.pathname, settings.redirectUri)
+  assert.equal(callback.origin + callback.pathname, cadle.redirectUri)
   assert.equal(callback.searchParams.get('state'), 'test-state')
   const form = {
     grant_type: 'authorization_code', client_id: 'cadle-web', code: callback.searchParams.get('code'),
-    redirect_uri: settings.redirectUri, code_verifier: verifier
+    redirect_uri: cadle.redirectUri, code_verifier: verifier
   }
   assert.ok(form.code)
   assert.equal((await request(metadata.token_endpoint, {
     form: { ...form, code_verifier: randomBytes(32).toString('base64url') }
   })).status, 400)
-  const tokenResult = await request(metadata.token_endpoint, { form, origin: settings.cadle.origin })
+  const tokenResult = await request(metadata.token_endpoint, { form, origin: cadle.origin })
   assert.equal(tokenResult.status, 200)
-  assert.equal(tokenResult.headers.get('access-control-allow-origin'), settings.cadle.origin)
+  assert.equal(tokenResult.headers.get('access-control-allow-origin'), cadle.origin)
   const token = await tokenResult.json()
   assert.equal(token.refresh_token, undefined)
   const keys = await (await request(metadata.jwks_uri)).json()
@@ -146,7 +152,34 @@ try {
   assert.equal(payload.email, undefined)
   assert.equal(payload.roles, undefined)
   assert.equal((await request(metadata.token_endpoint, { form })).status, 400)
-  console.log('Cadle OIDC: discovery, PKCE, Google nonce, consent, CORS, token en bescherming tegen hergebruik geslaagd.')
+  const assetCookies = new Map()
+  const assetRequest = (target, options) => request(target, { ...options, cookies: assetCookies })
+  const assetAuthorization = { ...authorization, client_id: assets.clientId, redirect_uri: assets.redirectUri }
+  const assetAuth = await assetRequest('/oidc/authorize?' + new URLSearchParams(assetAuthorization))
+  assert.equal(assetAuth.status, 303)
+  const assetLogin = assetAuth.headers.get('location')
+  assert.match(await (await assetRequest(assetLogin)).text(), /Aanmelden bij Dimac Assets/)
+  const assetNonce = new URL(assetLogin, issuer).pathname.split('/').pop()
+  const assetLoginResult = await assetRequest(assetLogin, { form: { credential: assetNonce }, origin: issuer })
+  const assetConsent = (await assetRequest(assetLoginResult.headers.get('location'))).headers.get('location')
+  const assetConsentScreen = await assetRequest(assetConsent)
+  assert.match(await assetConsentScreen.text(), /Verder naar Dimac Assets/)
+  assert.match(assetConsentScreen.headers.get('content-security-policy'), /form-action 'self' https:\/\/assets.example/)
+  const assetConsentResult = await assetRequest(assetConsent, { form: { decision: 'allow' }, origin: issuer })
+  const assetResume = await assetRequest(assetConsentResult.headers.get('location'))
+  const assetCallback = new URL(assetResume.headers.get('location'))
+  assert.equal(assetCallback.origin + assetCallback.pathname, assets.redirectUri)
+  const assetToken = await assetRequest(metadata.token_endpoint, {
+    form: { ...form, client_id: assets.clientId, redirect_uri: assets.redirectUri, code: assetCallback.searchParams.get('code') },
+    origin: assets.origin
+  })
+  assert.equal(assetToken.status, 200)
+  assert.equal(assetToken.headers.get('access-control-allow-origin'), assets.origin)
+  const assetPayload = await jwtVerify((await assetToken.json()).id_token, createLocalJWKSet(keys), { issuer, audience: assets.clientId })
+  assert.equal(assetPayload.payload.sub, 'test-user')
+  assert.equal(assetPayload.payload.nonce, nonce)
+  console.log('Keepit OIDC: Cadle en Dimac Assets doorlopen discovery, PKCE, login, toestemming en tokenuitgifte.')
+
 } finally {
   if (server) await new Promise(resolve => server.close(resolve))
   loader.deregister()
