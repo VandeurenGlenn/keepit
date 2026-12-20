@@ -7,7 +7,6 @@ import { Provider, errors } from 'oidc-provider'
 import { parseCadleOidcConfig } from './cadle-oidc-config.js'
 import { createOidcAdapter } from './oidc-adapter.js'
 
-const clientId = 'cadle-web'
 const interactionPrefix = '/oidc/interaction/'
 const discovery = '/.well-known/openid-configuration'
 const loginScript = '/oidc/google-login.js'
@@ -35,24 +34,24 @@ async function loadKeys(directory: string) {
 const escape = (value: string) => value.replace(/[&<>"']/g, character =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character])
 
-function renderInteraction(ctx: Context, uid: string, prompt: string, googleClientId: string, error = '') {
+function renderInteraction(ctx: Context, uid: string, prompt: string, googleClientId: string, clientName: string, error = '') {
   const action = interactionPrefix + encodeURIComponent(uid)
   const login = prompt === 'login'
   ctx.type = 'html'
   ctx.body = `<!doctype html><html lang="nl"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Aanmelden bij Cadle · Keepit</title>
+    <title>Aanmelden bij ${escape(clientName)} · Keepit</title>
     <style>body{font:1rem system-ui;max-width:29rem;margin:10vh auto;padding:1.25rem}
     h1{font-size:1.65rem}button{font:inherit;padding:.65rem;margin:.5rem .5rem 0 0}</style>
-    <main><h1>Aanmelden bij Cadle</h1>
+    <main><h1>Aanmelden bij ${escape(clientName)}</h1>
     ${error ? `<p role="alert">${escape(error)}</p>` : ''}
     ${login ? `<p>Gebruik het Google-account waarmee je bij dit bedrijf in Keepit geregistreerd bent.</p>
       <form method="post" action="${action}" id="keepit-google" data-client="${escape(googleClientId)}" data-nonce="${escape(uid)}">
       <input type="hidden" name="credential"></form><div id="google-button"></div>
       <script src="${loginScript}" defer></script><script src="https://accounts.google.com/gsi/client" defer></script>`
-      : '<p>Cadle ontvangt alleen je unieke account-ID. Het krijgt geen toegang tot je Keepit-data.</p>'}
+      : `<p>${escape(clientName)} ontvangt je unieke account-ID voor de aanmelding.</p>`}
     <form method="post" action="${action}">
-      ${login ? '' : '<button type="submit" name="decision" value="allow">Verder naar Cadle</button>'}
+      ${login ? '' : `<button type="submit" name="decision" value="allow">Verder naar ${escape(clientName)}</button>`}
       <button type="submit" name="decision" value="cancel">Annuleren</button>
     </form></main></html>`
 }
@@ -82,17 +81,18 @@ export async function createCadleOidc(settings: ReturnType<typeof parseCadleOidc
   const { jwks, cookieKey } = await loadKeys(options.directory)
   const issuer = settings.issuer.origin
   const adapter = createOidcAdapter(join(options.directory, 'sessions.sqlite'))
+  const clients = new Map(settings.clients.map((client) => [client.clientId, client]))
   const provider = new Provider(issuer, {
     adapter, jwks,
-    clients: [{
+    clients: settings.clients.map(({ clientId, redirectUri }) => ({
       client_id: clientId,
       application_type: 'web',
       token_endpoint_auth_method: 'none',
       grant_types: ['authorization_code'],
       response_types: ['code'],
-      redirect_uris: [settings.redirectUri]
-    }],
-    clientBasedCORS: (_ctx, origin, client) => client.clientId === clientId && origin === settings.cadle.origin,
+      redirect_uris: [redirectUri]
+    })),
+    clientBasedCORS: (_ctx, origin, client) => clients.get(client.clientId)?.origin === origin,
     responseTypes: ['code'],
     pkce: { required: () => true },
     scopes: ['openid'],
@@ -123,19 +123,21 @@ export async function createCadleOidc(settings: ReturnType<typeof parseCadleOidc
     // Keep Origin on native same-origin form posts, but do not disclose the
     // interaction URL to Google or across the redirect to Cadle.
     ctx.set('Referrer-Policy', 'same-origin')
-    ctx.set('Content-Security-Policy', "default-src 'none'; script-src 'self' https://accounts.google.com; style-src 'unsafe-inline' https://accounts.google.com; frame-src https://accounts.google.com; connect-src https://accounts.google.com; form-action 'self' " + settings.cadle.origin + "; frame-ancestors 'none'; base-uri 'none'")
     ctx.set('Cross-Origin-Opener-Policy', 'same-origin-allow-popups')
 
     let interaction
     try { interaction = await provider.interactionDetails(ctx.req, ctx.res) }
     catch (error) {
       if (!(error instanceof errors.SessionNotFound)) throw error
-      ctx.throw(400, 'Aanmelding verlopen. Start opnieuw vanuit Cadle.')
+      ctx.throw(400, 'Aanmelding verlopen. Start opnieuw vanuit de app.')
     }
-    if (interaction.uid !== uid || interaction.params.client_id !== clientId) ctx.throw(400)
+    const clientId = interaction.params.client_id
+    const client = typeof clientId === 'string' ? clients.get(clientId) : undefined
+    if (interaction.uid !== uid || !client) ctx.throw(400)
+    ctx.set('Content-Security-Policy', "default-src 'none'; script-src 'self' https://accounts.google.com; style-src 'unsafe-inline' https://accounts.google.com; frame-src https://accounts.google.com; connect-src https://accounts.google.com; form-action 'self' " + client.origin + "; frame-ancestors 'none'; base-uri 'none'")
     const prompt = interaction.prompt.name
     if (prompt !== 'login' && prompt !== 'consent') ctx.throw(400)
-    if (ctx.method === 'GET') return renderInteraction(ctx, uid, prompt, options.googleClientId)
+    if (ctx.method === 'GET') return renderInteraction(ctx, uid, prompt, options.googleClientId, client.name)
     if (ctx.method !== 'POST') ctx.throw(405)
     if (ctx.get('origin') !== issuer || !ctx.is('application/x-www-form-urlencoded')) ctx.throw(403)
 
@@ -151,7 +153,7 @@ export async function createCadleOidc(settings: ReturnType<typeof parseCadleOidc
           ? await options.verifyCredential(credential) : null
         if (!verified || verified.payload.nonce !== uid || !options.isActiveAccount(verified.userid)) {
           ctx.status = 403
-          return renderInteraction(ctx, uid, prompt, options.googleClientId,
+          return renderInteraction(ctx, uid, prompt, options.googleClientId, client.name,
             'Aanmelden mislukt. Kies een Google-account dat bij dit bedrijf in Keepit geregistreerd is.')
         }
         return finish({ login: { accountId: verified.userid } })
@@ -159,7 +161,7 @@ export async function createCadleOidc(settings: ReturnType<typeof parseCadleOidc
       const accountId = interaction.session?.accountId
       if (decision !== 'allow' || !accountId || !options.isActiveAccount(accountId)) ctx.throw(403)
       const existing = interaction.grantId ? await provider.Grant.find(interaction.grantId) : undefined
-      const grant = existing || new provider.Grant({ accountId, clientId })
+      const grant = existing || new provider.Grant({ accountId, clientId: client.clientId })
       grant.addOIDCScope('openid')
       return finish({ consent: { grantId: await grant.save() } })
     })
